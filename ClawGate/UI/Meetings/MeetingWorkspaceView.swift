@@ -357,6 +357,9 @@ private struct MeetingWorkspaceDetail: View {
                         .disabled(disabled || accepted == nil && shown == nil)
                     Button("Recallの発言を選ぶ…") { model.minutesRecallPickerRecord = meeting }
                         .disabled(disabled)
+                    Button("保存音声から作り直す") { model.recoverMinutesFromAudio(for: meeting) }
+                        .disabled(disabled)
+                        .help("この会議の保存音声をローカルで文字起こしします。録音設定は変更せず、完成済みの議事録は新版の検証完了まで残します。")
                     if checkpoint {
                         Button("失敗した続きから再開") { model.resumeMinutes(for: meeting) }
                             .controlSize(.small)
@@ -368,7 +371,7 @@ private struct MeetingWorkspaceDetail: View {
                     }
                     Spacer()
                     if preparing {
-                        Text("議事録の入力を準備中")
+                        Text(model.transcribingMeetingIDs.contains(meeting.id) ? "保存音声を文字起こし中" : "議事録の入力を準備中")
                             .font(.system(size: 12))
                     } else if pending {
                         Text(accepted == nil ? "議事録を生成中" : "新版を生成中・現在の議事録は引き続き読めます")

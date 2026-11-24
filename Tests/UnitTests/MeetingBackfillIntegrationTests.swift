@@ -3,6 +3,25 @@ import XCTest
 @testable import ClawGate
 
 final class MeetingBackfillIntegrationTests: XCTestCase {
+    func testExistingMeetingAudioRecoveryFailurePreservesIdentityAndAcceptedData() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = MeetingStore(root: root.appendingPathComponent("meetings"))
+        let record = MeetingRecord(id: "mtg-existing-calendar", source: "calendar", startedAt: 100, endedAt: 200,
+            timeZone: "UTC", title: "Fixture", conferenceCode: nil, participants: [],
+            minutesState: "failed", minutesError: "insufficient", calendarEventID: "event", calendarID: "calendar")
+        store.save(record)
+        let accepted = Data("retained accepted data".utf8)
+        let file = store.directory(for: record.id).appendingPathComponent("minutes-accepted.json")
+        try accepted.write(to: file)
+        let backfill = MeetingBackfill(archive: MeetingAudioArchive(root: root.appendingPathComponent("archive")), store: store)
+        XCTAssertThrowsError(try backfill.createMeeting(start: Date(timeIntervalSince1970: 100),
+            end: Date(timeIntervalSince1970: 200), existingRecord: record))
+        XCTAssertEqual(store.load(id: record.id), record)
+        XCTAssertEqual(try Data(contentsOf: file), accepted)
+        XCTAssertEqual(store.all().map(\.id), [record.id])
+    }
+
     /// Opt-in recovery check against the owner's retained archive and calendar.
     /// Selection is exact, and no production record is changed if the calendar
     /// result is absent or ambiguous. No private event identifiers are fixtures.

@@ -4,6 +4,36 @@ import XCTest
 /// The minutes envelope, the strict reply parser and the rendered Markdown.
 /// Pure functions only — nothing here writes to the ambient store.
 final class MeetingMinutesTests: XCTestCase {
+    func testAutomaticEmptyResultRecoversAudioForTheSameMeeting() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = MeetingStore(root: root.appendingPathComponent("meetings"))
+        let meeting = MeetingRecord(id: "mtg-auto-audio", source: "meet", startedAt: 100, endedAt: 200,
+            timeZone: "UTC", title: "Fixture", conferenceCode: nil, participants: [],
+            minutesState: "none", minutesError: nil)
+        store.save(meeting)
+        let model = PetModel()
+        defer { model.cleanup() }
+        model.setMeetingStoreForTesting(store)
+        model.minutesSessionsRootForTesting = root.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: model.minutesSessionsRootForTesting!, withIntermediateDirectories: true)
+        model.setSessionKeyForTesting("test-session")
+        model.setConnectionStateForTesting(.connected)
+        model.suppressLogSendForTesting = true
+        model.meetingTranscriptProvider = { _ in [TranscriptSegment(startSeconds: 0, endSeconds: 1, text: "fixture")] }
+        var recoveredID: String?
+        model.archivedMeetingCreator = { _, _, _, _, existing, _ in recoveredID = existing?.id }
+        model.requestMinutes(for: meeting, markUserRequested: false)
+        waitForMinutesPreparation(of: model)
+        XCTAssertNil(try XCTUnwrap(MeetingMinutesJob.load(store: store, id: meeting.id)).userRequestedAt)
+        XCTAssertEqual(model.pendingMinutesMeetingIDForTesting, meeting.id)
+        model.releaseCurrentSharedSummonForTesting()
+        model.completeMinutesReplyForTesting(reply(outcome: "insufficientEvidence", minutes: "null"))
+        XCTAssertEqual(recoveredID, meeting.id)
+        XCTAssertTrue(model.transcribingMeetingIDs.contains(meeting.id))
+        XCTAssertNotEqual(store.load(id: meeting.id)?.minutesState, "failed")
+    }
+
     func testDisplayTruncationUsesOnlyMatchingCompleteStream() throws {
         let answer = "{\"outcome\":\"insufficient_evidence\",\"contextDecision\":{\"policyVersion\":\"\(MeetingMinutesPrompt.policyVersion)\"}}"
         let projected = String(answer.prefix(20)) + "\n...(truncated)..."

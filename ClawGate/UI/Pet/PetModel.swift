@@ -2949,7 +2949,8 @@ final class PetModel: NSObject, ObservableObject {
     /// Supplies a meeting's transcript when minutes are about to be asked for.
     /// Set by the app, which owns the ambient controller.
     var meetingTranscriptProvider: ((MeetingRecord) -> [TranscriptSegment])?
-    var archivedMeetingCreator: ((Date, Date, String?, MeetingCandidate?, @escaping (Result<MeetingRecord, Error>) -> Void) -> Void)?
+    var archivedMeetingCreator: ((Date, Date, String?, MeetingCandidate?, MeetingRecord?, @escaping (Result<MeetingRecord, Error>) -> Void) -> Void)?
+    @Published private(set) var transcribingMeetingIDs: Set<String> = []
     /// Bumped whenever a meeting record changes, so the Minutes tab reloads.
     @Published private(set) var meetingsRevision = 0
     @Published private(set) var meetingCandidates: [MeetingCandidate] = []
@@ -4128,10 +4129,40 @@ final class PetModel: NSObject, ObservableObject {
     func createArchivedMeeting(start: Date, end: Date, title: String? = nil,
                                candidate: MeetingCandidate? = nil,
                                completion: @escaping (Result<MeetingRecord, Error>) -> Void) {
-        archivedMeetingCreator?(start, end, title, candidate) { [weak self] result in
+        archivedMeetingCreator?(start, end, title, candidate, nil) { [weak self] result in
             self?.meetingsRevision += 1
             completion(result)
         }
+    }
+
+    /// On-demand local recognition, never a change to live recording/streaming.
+    @discardableResult
+    func recoverMinutesFromAudio(for record: MeetingRecord) -> Bool {
+        guard let create = archivedMeetingCreator, let end = record.endedAt,
+              record.mergedIntoMeetingID == nil, pendingMinutesMeetingID != record.id,
+              pendingSummaryPass?.id != record.id, !preparingMinutesIDs.contains(record.id) else { return false }
+        preparingMinutesIDs.insert(record.id)
+        transcribingMeetingIDs.insert(record.id)
+        minutesPreparationErrors[record.id] = nil
+        meetingsRevision += 1
+        create(Date(timeIntervalSince1970: record.startedAt), Date(timeIntervalSince1970: end),
+               record.title, nil, record) { [weak self] result in
+            guard let self, !self.didCleanup else { return }
+            self.preparingMinutesIDs.remove(record.id)
+            self.transcribingMeetingIDs.remove(record.id)
+            self.meetingsRevision += 1
+            switch result {
+            case .success(let recovered):
+                self.minutesAttempts[record.id] = 0
+                self.prepareMinutes(for: recovered, regenerate: true, forceFull: true)
+            case .failure(MeetingBackfill.Failure.changed):
+                self.minutesPreparationErrors[record.id] = "会議が更新されたため、保存音声からの再作成を取り消しました。現在の議事録は変更していません。"
+            case .failure:
+                self.finishMinutes(id: record.id, state: "failed",
+                    error: "保存音声から利用可能な発言を取得できませんでした。旧議事録は保持しています。")
+            }
+        }
+        return true
     }
 
     /// Asks Jev the fixed ambient questions about this request's transcript,
@@ -4276,6 +4307,8 @@ final class PetModel: NSObject, ObservableObject {
                 return
             }
             guard let accepted = MeetingMinutes.combining(job.completed.compactMap { $0 }) else {
+                if minutesStore().loadBackfill(id: id) == nil,
+                   recoverMinutesFromAudio(for: record) { return }
                 finishMinutes(id: id, state: "failed", error: "根拠となる発言が足りませんでした。旧議事録は保持しています。")
                 return
             }

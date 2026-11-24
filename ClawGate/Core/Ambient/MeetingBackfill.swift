@@ -8,6 +8,7 @@ final class MeetingBackfill {
     enum Failure: Error {
         case noAudio
         case incompleteAudio
+        case changed
     }
 
     private let archive: MeetingAudioArchive
@@ -40,9 +41,10 @@ final class MeetingBackfill {
     }
 
     func createMeeting(start: Date, end: Date, title: String? = nil,
-                       candidate: MeetingCandidate? = nil) throws -> MeetingRecord {
+                       candidate: MeetingCandidate? = nil, existingRecord: MeetingRecord? = nil) throws -> MeetingRecord {
         guard start < end else { throw Failure.noAudio }
-        let existing = candidate?.matchedMeetingID.flatMap { store.load(id: $0) }
+        if let existingRecord, store.load(id: existingRecord.id) != existingRecord { throw Failure.changed }
+        let existing = existingRecord ?? candidate?.matchedMeetingID.flatMap { store.load(id: $0) }
         var record = existing ?? MeetingRecord(
             id: MeetingRecorder.makeID(at: start) + "-" + UUID().uuidString.prefix(8),
             source: "manual", startedAt: start.timeIntervalSince1970,
@@ -52,13 +54,17 @@ final class MeetingBackfill {
         record.startedAt = start.timeIntervalSince1970
         record.endedAt = end.timeIntervalSince1970
         if let title { record.title = title }
-        record.calendarEventID = candidate?.calendarEventID
-        record.calendarID = candidate?.calendarID
-        record.calendarEventStart = candidate?.start.timeIntervalSince1970
-        record.calendarEventEnd = candidate?.end.timeIntervalSince1970
-        record.boundaryEvidence = candidate?.boundaryEvidence
+        if let candidate {
+            record.calendarEventID = candidate.calendarEventID
+            record.calendarID = candidate.calendarID
+            record.calendarEventStart = candidate.start.timeIntervalSince1970
+            record.calendarEventEnd = candidate.end.timeIntervalSince1970
+            record.boundaryEvidence = candidate.boundaryEvidence
+        }
         do {
-            try pinAudio(for: record)
+            if existingRecord == nil || pinnedAudio(for: record) == nil {
+                try pinAudio(for: record)
+            }
             let segments = try process(record)
             guard !segments.isEmpty else { throw Failure.noAudio }
             // The retained minutes.json still describes the old transcript.

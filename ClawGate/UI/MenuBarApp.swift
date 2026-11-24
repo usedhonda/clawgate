@@ -259,10 +259,10 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
             ambient?.meetingTranscript(record) ?? []
         }
         let audioHub = runtime.audioHub()
-        petModel.archivedMeetingCreator = { start, end, title, candidate, completion in
+        petModel.archivedMeetingCreator = { start, end, title, candidate, existingRecord, completion in
             DispatchQueue.global(qos: .userInitiated).async {
                 let result = Result { try MeetingBackfill(audioHubRuntime: audioHub).createMeeting(start: start, end: end,
-                                                                          title: title, candidate: candidate) }
+                                                                          title: title, candidate: candidate, existingRecord: existingRecord) }
                 DispatchQueue.main.async { completion(result) }
             }
         }
