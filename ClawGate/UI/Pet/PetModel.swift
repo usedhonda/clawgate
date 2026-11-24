@@ -643,7 +643,6 @@ final class PetModel: NSObject, ObservableObject {
                         self.minutesNotBefore[id] = nil
                     }
                     self.pendingMinutesMeetingID = nil
-                    self.pendingMinutesSegmentIDs = []
                 }
                 if self.pendingSummonSource != "log" {
                     self.releaseSharedSummonIfPresent()
@@ -2511,7 +2510,6 @@ final class PetModel: NSObject, ObservableObject {
                 // unverified model to regenerate this part.
                 releaseSharedSummon(owner)
                 pendingMinutesMeetingID = nil
-                pendingMinutesSegmentIDs = []
                 finishMinutes(id: id, state: "failed", error: "指定モデル GPT 6.1 Sol / high での受付を確認できませんでした。完成済みのパートは保持しています。")
                 drainPendingMinutes()
                 return
@@ -3361,7 +3359,6 @@ final class PetModel: NSObject, ObservableObject {
     private var minutesExplicitRetryTickets: [String: [MeetingMinutesExecutor.RetryTicket]] = [:]
     private var pendingMinutesMeetingID: String?
     private var pendingMinutesJobFingerprint: String?
-    private var pendingMinutesSegmentIDs: Set<String> = []
     /// Attempts per meeting, so a permanently busy slot gives up instead of
     /// retrying forever.
     private var minutesAttempts: [String: Int] = [:]
@@ -3894,7 +3891,7 @@ final class PetModel: NSObject, ObservableObject {
             drainPendingMinutes()
             return
         }
-        guard let envelope = snapshot.job.next else { return }
+        guard snapshot.job.next != nil else { return }
         guard let message = snapshot.message else {
             finishMinutes(id: record.id, state: "failed", error: "envelope を組み立てられませんでした")
             drainPendingMinutes()
@@ -3903,7 +3900,6 @@ final class PetModel: NSObject, ObservableObject {
         minutesAttempts[record.id] = attempts + 1
         pendingMinutesMeetingID = record.id
         pendingMinutesJobFingerprint = snapshot.job.fingerprint
-        pendingMinutesSegmentIDs = Set(envelope.segments.map(\.id))
         markMinutes(id: record.id, state: "pending", error: nil)
         minutesRunSawDelta = false
         minutesActivityStartedAt = Date()
@@ -3974,7 +3970,6 @@ final class PetModel: NSObject, ObservableObject {
             releaseSharedSummon(owner)
         }
         pendingMinutesMeetingID = nil
-        pendingMinutesSegmentIDs = []
         let attempts = minutesAttempts[id, default: 0]
         guard attempts < Self.minutesMaxAttempts else {
             if waitForConnection, let fingerprint {
@@ -4260,18 +4255,13 @@ final class PetModel: NSObject, ObservableObject {
         minutesSessionNotBefore = Date().addingTimeInterval(Self.minutesPartGapSeconds)
         defer { drainPendingMinutes() }
         pendingMinutesMeetingID = nil
-        let validSegmentIDs = pendingMinutesSegmentIDs
-        pendingMinutesSegmentIDs = []
         guard let record = minutesStore().load(id: id) else { return }
         do {
-            let materialIDs = Set((MeetingMinutesJob.load(store: minutesStore(), id: id)?.next?.supplementalMaterials ?? [])
-                .flatMap(\.sections).map(\.id))
-            let parsed = try MeetingMinutesParser.parse(text, validSegmentIds: validSegmentIDs, validMaterialIds: materialIDs)
-            guard var job = MeetingMinutesJob.load(store: minutesStore(), id: id), job.next != nil else {
+            guard var job = MeetingMinutesJob.load(store: minutesStore(), id: id), job.next != nil,
+                  job.fingerprint == pendingMinutesJobFingerprint else {
                 throw MeetingMinutesError.encodingFailed
             }
-            let minutes = parsed.map { MeetingMinutesSecondaryEvidence.annotate($0, segments: job.next?.segments ?? []).minutes }
-            if let minutes { try MeetingMinutesSecondaryEvidence.validate(minutes, segments: job.next?.segments ?? []) }
+            let minutes = try job.validatedReply(text)
             // A silent/irrelevant part is a completed part, not a failed meeting.
             job.completed.append(minutes)
             job.connectivityRetryAfter = nil

@@ -182,6 +182,18 @@ final class MeetingMinutesTests: XCTestCase {
      "language": "ja"}
     """
 
+    func testPartMayCiteEarlierFrozenMeetingInputButNotAnotherMeeting() throws {
+        let full = MeetingMinutesEnvelope.build(record: record(), segments: [
+            segment("first part", at: 1_790_000_010), segment("last part", at: 1_790_000_020)])
+        let job = MeetingMinutesJob(fingerprint: "fixture", envelopes: [
+            full.replacingSegments([full.segments[0]]), full.replacingSegments([full.segments[1]])], completed: [nil])
+        let text = reply(outcome: "answer", minutes: Self.sampleMinutes)
+        XCTAssertThrowsError(try MeetingMinutesParser.parse(text,
+            validSegmentIds: Set(try XCTUnwrap(job.next).segments.map(\.id))))
+        XCTAssertNotNil(try job.validatedReply(text))
+        XCTAssertThrowsError(try job.validatedReply(text.replacingOccurrences(of: "seg-1", with: "another-meeting")))
+    }
+
     func testAValidAnswerParses() throws {
         let minutes = try MeetingMinutesParser.parse(reply(outcome: "answer", minutes: Self.sampleMinutes))
         XCTAssertEqual(minutes?.decisions, ["火曜に開始する"])

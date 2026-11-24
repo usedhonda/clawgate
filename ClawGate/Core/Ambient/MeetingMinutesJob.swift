@@ -44,6 +44,18 @@ struct MeetingMinutesJob: Codable {
         return result
     }
 
+    /// Parts share one meeting conversation. Back-references to earlier parts
+    /// are valid only within this exact frozen input, never another meeting.
+    func validatedReply(_ text: String) throws -> MeetingMinutes? {
+        guard let input = frozenEnvelope else { throw MeetingMinutesError.encodingFailed }
+        let materialIDs = Set((materialCitationSnapshot ?? []).flatMap(\.sections).map(\.id))
+        let parsed = try MeetingMinutesParser.parse(text, validSegmentIds: Set(input.segments.map(\.id)),
+                                                    validMaterialIds: materialIDs)
+        let result = parsed.map { MeetingMinutesSecondaryEvidence.annotate($0, segments: input.segments).minutes }
+        if let result { try MeetingMinutesSecondaryEvidence.validate(result, segments: input.segments) }
+        return result
+    }
+
     /// Updating reference material must not regenerate an unchanged speech
     /// prefix. Compare the complete durable envelope (including metadata and
     /// citation locators), not just its prompt projection. Stop at the first
