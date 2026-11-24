@@ -6,7 +6,9 @@ import CryptoKit
 enum MeetingWorkspace {
     static func associatedRecord(candidate: MeetingCandidate, records: [MeetingRecord]) -> MeetingRecord? {
         let active = records.filter { $0.mergedIntoMeetingID == nil }
-        let explicit = active.filter {
+        // Exact calendar identity survives integration. Ignoring merged records
+        // here lets a refresh recreate their deterministic ID without the merge.
+        let explicit = records.filter {
             $0.materialCandidateID == candidate.id ||
             ($0.calendarEventID == candidate.calendarEventID && $0.calendarID == candidate.calendarID &&
              abs(($0.calendarEventStart ?? $0.startedAt) - candidate.start.timeIntervalSince1970) < 1)

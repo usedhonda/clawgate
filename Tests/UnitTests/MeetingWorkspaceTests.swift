@@ -2,6 +2,17 @@ import XCTest
 @testable import ClawGate
 
 final class MeetingWorkspaceTests: XCTestCase {
+    func testExactCalendarAssociationPreservesIntegratedSource() {
+        let c = candidate()
+        var source = MeetingWorkspace.record(candidate: c, existing: nil)
+        source.mergedIntoMeetingID = "integrated-target"
+        source.minutesState = "failed"
+        let existing = MeetingWorkspace.associatedRecord(candidate: c, records: [source])
+        XCTAssertEqual(existing, source)
+        XCTAssertEqual(MeetingWorkspace.record(candidate: c, existing: existing).mergedIntoMeetingID,
+                       "integrated-target")
+    }
+
     private func candidate(id: String = "c", start: Double = 600, code: String? = nil) -> MeetingCandidate {
         MeetingCandidate(id: id, calendarID: "cal", calendarEventID: "event", title: "Review",
                          start: Date(timeIntervalSince1970: start), end: Date(timeIntervalSince1970: start + 1800),

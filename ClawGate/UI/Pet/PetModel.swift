@@ -3261,6 +3261,7 @@ final class PetModel: NSObject, ObservableObject {
                     let store = self.minutesStore()
                     for candidate in candidates {
                         let existing = MeetingWorkspace.associatedRecord(candidate: candidate, records: store.all())
+                        guard existing?.mergedIntoMeetingID == nil else { continue }
                         let source = materials[candidate.id]
                         guard existing != nil || !(source?.notes.isEmpty ?? true) || !(source?.segments.isEmpty ?? true) else { continue }
                         if existing == nil && MeetingWorkspace.holdsForReview(candidate: candidate) { continue }
