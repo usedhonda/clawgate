@@ -3731,6 +3731,8 @@ final class PetModel: NSObject, ObservableObject {
                     }
                 case .failure(MeetingMinutesPreparation.Failure.recallReadRequired):
                     self.hydrateSelectedRecall(input, ticket: ticket)
+                case .failure(MeetingMinutesPreparation.Failure.materialUnavailable):
+                    self.finishMinutes(id: record.id, state: "failed", error: "Meet・Google資料を読み取れませんでした。資料のアクセス権と取得状態を確認してください。素材なしとは判定していません。旧議事録は保持しています。")
                 case .failure(MeetingMinutesPreparation.Failure.materialLimit):
                     self.finishMinutes(id: record.id, state: "failed", error: "選択資料が20万文字を超えています。使用する資料を絞ってください。旧議事録は保持しています。")
                 case .failure:

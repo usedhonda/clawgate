@@ -2,6 +2,29 @@ import XCTest
 @testable import ClawGate
 
 final class MeetingMinutesPreparationTests: XCTestCase {
+    func testUnavailableMaterialIsNotClassifiedAsMissingSpeech() throws {
+        for status in [MeetingGoogleMaterials.MaterialStatus.failed, .none] {
+            let material = MeetingGoogleMaterials.Snapshot(candidateID: "fixture", status: status,
+                sources: [], segments: [], notes: [], transcriptHash: nil, updatedAt: Date())
+            let input = MeetingMinutesPreparation.Input(record: record, store: store,
+                sessionsRoot: store.root.appendingPathComponent("sessions"), material: material,
+                transcript: { _ in [] }, preservingMaterials: false, refreshPreparedInput: false,
+                regenerate: true, forceFull: false)
+            XCTAssertThrowsError(try MeetingMinutesPreparation.run(input, ticket: .init(requestedAt: Date()))) {
+                if status == .failed {
+                    guard case MeetingMinutesPreparation.Failure.materialUnavailable = $0 else {
+                        return XCTFail("A failed material read is not evidence that no source exists")
+                    }
+                } else {
+                    guard case MeetingMinutesPreparation.Failure.noTranscript = $0 else {
+                        return XCTFail("An empty successful lookup remains distinct from a failed read")
+                    }
+                }
+            }
+        }
+        XCTAssertNil(MeetingMinutesJob.load(store: store, id: record.id))
+    }
+
     private var store: MeetingStore!
     private var model: PetModel!
     private var record: MeetingRecord!

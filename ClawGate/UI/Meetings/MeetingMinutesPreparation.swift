@@ -5,6 +5,7 @@ enum MeetingMinutesPreparation {
         case changed
         case cancelled
         case noTranscript
+        case materialUnavailable
         case recallReadRequired
         case materialLimit
     }
@@ -123,6 +124,9 @@ enum MeetingMinutesPreparation {
                let previous { envelope.supplementalMaterials = previous.allSupplementalMaterials }
             guard !envelope.segments.isEmpty else {
                 try validateInput()
+                if let material, [.permissionDenied, .serviceUnavailable, .failed].contains(material.status) {
+                    throw Failure.materialUnavailable
+                }
                 throw Failure.noTranscript
             }
             guard (envelope.supplementalMaterials ?? []).flatMap(\.sections).reduce(0, { $0 + $1.text.count }) <= 200_000 else {
