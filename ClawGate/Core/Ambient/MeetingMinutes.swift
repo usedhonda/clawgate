@@ -590,6 +590,18 @@ enum MeetingMinutesError: Error, Equatable {
 }
 
 enum MeetingMinutesParser {
+    /// Chat finals may be display projections, not the complete structured answer.
+    /// Only reuse the same run's accumulated stream when its prefix agrees exactly.
+    /// The ordinary parser still validates the entire recovered answer and evidence.
+    static func completeReply(final: String, streamed: String) -> String {
+        let marker = "\n...(truncated)..."
+        guard final.hasSuffix(marker) else { return final }
+        let prefix = String(final.dropLast(marker.count))
+        guard !prefix.isEmpty, streamed.count > prefix.count,
+              streamed.hasPrefix(prefix) else { return final }
+        return streamed
+    }
+
     private struct Reply: Decodable {
         struct Context: Decodable { let policyVersion: String }
         let outcome: String

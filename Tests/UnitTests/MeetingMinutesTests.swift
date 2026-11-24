@@ -4,6 +4,17 @@ import XCTest
 /// The minutes envelope, the strict reply parser and the rendered Markdown.
 /// Pure functions only — nothing here writes to the ambient store.
 final class MeetingMinutesTests: XCTestCase {
+    func testDisplayTruncationUsesOnlyMatchingCompleteStream() throws {
+        let answer = "{\"outcome\":\"insufficient_evidence\",\"contextDecision\":{\"policyVersion\":\"\(MeetingMinutesPrompt.policyVersion)\"}}"
+        let projected = String(answer.prefix(20)) + "\n...(truncated)..."
+        let recovered = MeetingMinutesParser.completeReply(final: projected, streamed: answer)
+        XCTAssertEqual(recovered, answer)
+        XCTAssertEqual(MeetingMinutesParser.completeReply(final: projected, streamed: "unrelated"), projected)
+        XCTAssertEqual(MeetingMinutesParser.completeReply(final: answer, streamed: "unrelated"), answer)
+        XCTAssertEqual(MeetingMinutesParser.completeReply(final: projected, streamed: String(answer.prefix(20))), projected)
+        XCTAssertThrowsError(try MeetingMinutesParser.parse(projected))
+    }
+
     private func record(title: String? = "Weekly sync", zone: String = "Asia/Kolkata") -> MeetingRecord {
         MeetingRecord(id: "mtg-test", source: "meet",
                       startedAt: 1_790_000_000, endedAt: 1_790_003_600,

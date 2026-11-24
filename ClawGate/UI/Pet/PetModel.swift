@@ -461,6 +461,10 @@ final class PetModel: NSObject, ObservableObject {
                         break
                     }
                     let owner = self.sharedSummonOwner
+                    let reply = source == Self.minutesSource
+                        && self.streamingRunId == msg.owner?.runId
+                        ? MeetingMinutesParser.completeReply(final: msg.text, streamed: self.streamingText)
+                        : msg.text
                     self.isStreaming = false
                     self.streamingText = ""
                     if let owner {
@@ -471,7 +475,7 @@ final class PetModel: NSObject, ObservableObject {
                         self.pendingSummonRunId = nil
                     }
                     self.addSummonResult(
-                        text: msg.text,
+                        text: reply,
                         source: source,
                         parseAsStructured: source == "log",
                         owner: owner)
