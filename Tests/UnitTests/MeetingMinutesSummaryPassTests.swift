@@ -49,11 +49,12 @@ final class MeetingMinutesSummaryPassTests: XCTestCase {
     }
 
     func testExplicitEvidenceCorrectionIsBoundedToAnswerValidation() {
-        XCTAssertTrue(MeetingMinutesSummaryPass.permitsEvidenceCorrection(
+        XCTAssertTrue(MeetingMinutesSummaryPass.permitsAnswerCorrection(
             MeetingMinutesError.invalidEvidence(claim: nil, reason: "訂正・撤回の経緯と両方の引用がありません")))
-        XCTAssertTrue(MeetingMinutesSummaryPass.permitsEvidenceCorrection(
+        XCTAssertTrue(MeetingMinutesSummaryPass.permitsAnswerCorrection(
             MeetingMinutesError.invalidEvidence(claim: nil, reason: "統合で元の引用が失われています")))
-        XCTAssertFalse(MeetingMinutesSummaryPass.permitsEvidenceCorrection(URLError(.timedOut)))
+        XCTAssertTrue(MeetingMinutesSummaryPass.permitsAnswerCorrection(MeetingMinutesError.notJSON))
+        XCTAssertFalse(MeetingMinutesSummaryPass.permitsAnswerCorrection(URLError(.timedOut)))
     }
 
     func testUnresolvedConflictMustRemainInQuestionsAndUnknownCitationsFail() throws {

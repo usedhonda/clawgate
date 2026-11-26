@@ -189,10 +189,19 @@ actor MeetingMinutesOverviewExecutor {
                     rewritten = MeetingMinutesSummaryPass.apply(reply, to: base, parts: parsedInput.parts)
                     try MeetingMinutesSecondaryEvidence.validate(rewritten, segments: completedJob.envelopes.flatMap(\.segments))
                 } catch {
-                    if revalidating {
-                        guard correctionRequestKey == dispatch.idempotencyKey,
-                              ledger.parts[dispatch.index].answerCorrection == nil,
-                              MeetingMinutesSummaryPass.permitsEvidenceCorrection(error) else { return .failed }
+                    if !revalidating {
+                        try ledger.failTerminal(dispatch, runId: dispatch.idempotencyKey,
+                                                code: "invalid_answer", retryable: false,
+                                                store: store, id: id)
+                        self.ledger = ledger
+                    }
+                    // The terminal answer is bound to this exact stage. Repair it
+                    // once, including after a restart between rejection and reserve.
+                    if (!legacySingleRequest || correctionRequestKey == dispatch.idempotencyKey),
+                       dispatch.attempt == 1, !ledger.hasLiveParts,
+                       ledger.parts[dispatch.index].answerCorrection == nil,
+                       ledger.parts[dispatch.index].executionBinding == result.binding,
+                       MeetingMinutesSummaryPass.permitsAnswerCorrection(error) {
                         let message = try MeetingMinutesSummaryPass.buildReviewedCorrectionMessage(input: stageInput(index: dispatch.index, ledger: ledger))
                         let correction = try MeetingMinutesJob.withCurrentRevisionLock(store: store, id: id, expected: frozenJob) {
                             try ledger.reserveAnswerCorrection(dispatch, message: message, reviewedPrompt: true, store: store, id: id)
@@ -206,10 +215,7 @@ actor MeetingMinutesOverviewExecutor {
                         self.ledger = ledger
                         return .pending
                     }
-                    try ledger.failTerminal(dispatch, runId: dispatch.idempotencyKey,
-                                            code: "invalid_answer", retryable: false,
-                                            store: store, id: id)
-                    self.ledger = ledger; return .failed
+                    return .failed
                 }
                 if revalidating, let binding = result.binding {
                     try ledger.completeRevalidatedAnswer(dispatch, binding: binding,

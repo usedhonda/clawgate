@@ -158,17 +158,8 @@ final class MeetingMinutesOverviewExecutorTests: XCTestCase {
             record: record, store: correctionStore, id: record.id, sessionKey: "agent:overview:main",
             send: { try await correctionWire.send($0) }, read: { try await correctionWire.read($0) })
         _ = try await rejectedOwner.step()
-        let evidenceRejected = try await rejectedOwner.step()
-        XCTAssertEqual(evidenceRejected, .failed)
-        let withoutExplicitResume = try await rejectedOwner.step()
-        XCTAssertEqual(withoutExplicitResume, .failed)
-        let originalSends = await correctionWire.count()
-        XCTAssertEqual(originalSends, 1)
-        let explicitResume = try MeetingMinutesOverviewExecutor(frozenJob: frozen, completedJob: completed,
-            record: record, store: correctionStore, id: record.id, sessionKey: "agent:overview:main",
-            send: { try await correctionWire.send($0) }, read: { try await correctionWire.read($0) }, correctionRequested: true)
-        let correctiveSend = try await explicitResume.step()
-        XCTAssertEqual(correctiveSend, .recovering, "lost ACK leaves the correction reserved")
+        let correctiveSend = try await rejectedOwner.step()
+        XCTAssertEqual(correctiveSend, .recovering, "automatic correction with lost ACK stays reserved")
         let sent = await correctionWire.sentRequests()
         XCTAssertEqual(sent.count, 2)
         XCTAssertEqual(sent[1].idempotencyKey, MeetingMinutesExecutionState.answerCorrectionKey(rejectedKey: sent[0].idempotencyKey))
@@ -177,7 +168,7 @@ final class MeetingMinutesOverviewExecutorTests: XCTestCase {
         let correctionReopen = try MeetingMinutesOverviewExecutor(frozenJob: frozen, completedJob: completed,
             record: record, store: correctionStore, id: record.id, sessionKey: "agent:overview:main",
             send: { _ in XCTFail("reserved correction only reads"); throw URLError(.badServerResponse) },
-            read: { try await correctionWire.read($0) }, correctionRequested: true)
+            read: { try await correctionWire.read($0) })
         let correctedStage = try await correctionReopen.step()
         XCTAssertEqual(correctedStage, .pending)
         XCTAssertEqual(try Data(contentsOf: correctionAccepted), correctionBefore)

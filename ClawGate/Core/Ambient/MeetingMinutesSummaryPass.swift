@@ -143,12 +143,14 @@ enum MeetingMinutesSummaryPass {
         """ + "\n" + (try buildCorrectionMessage(input: input))
     }
 
-    static func permitsEvidenceCorrection(_ error: Error) -> Bool {
+    static func permitsAnswerCorrection(_ error: Error) -> Bool {
         // A terminal model answer may be regenerated once, but only the strict
         // parser can accept the new result. Transport/storage failures are not
         // output repairs, and no evidence is automatically inserted or waived.
-        guard case MeetingMinutesError.invalidEvidence = error else { return false }
-        return true
+        switch error as? MeetingMinutesError {
+        case .invalidEvidence, .notJSON: return true
+        default: return false
+        }
     }
 
     static func buildReviewedMessage(input: Input) throws -> String {
