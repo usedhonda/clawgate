@@ -4054,11 +4054,23 @@ final class PetModel: NSObject, ObservableObject {
     }
 
     private func recoverMinutesAfterConnection(connectionRestored: Bool = false) {
-        guard !didCleanup, minutesNetworkAvailable, connectionState == .connected else { return }
+        guard !didCleanup, minutesNetworkAvailable, connectionState == .connected, let key = sessionKey else { return }
         let store = minutesStore()
         minutesPreparationQueue.async { [weak self] in
             var recovered: [String] = []
-            for record in store.all() where record.minutesState == "pending" {
+            var rejectedOverviews: [(MeetingRecord, MeetingMinutesJob)] = []
+            for record in store.all() where record.mergedIntoMeetingID == nil {
+                if connectionRestored, record.minutesState == "failed",
+                   let job = MeetingMinutesJob.load(store: store, id: record.id), job.next == nil,
+                   let executor = try? MeetingMinutesOverviewExecutor(frozenJob: job, completedJob: job,
+                       record: record, store: store, id: record.id, sessionKey: key,
+                       send: { _ in throw MeetingMinutesOverviewExecutor.Failure.invalidJob },
+                       read: { _ in throw MeetingMinutesOverviewExecutor.Failure.invalidJob }),
+                   executor.hasAutomaticRecoveryCheckpoint {
+                    rejectedOverviews.append((record, job))
+                    continue
+                }
+                guard record.minutesState == "pending" else { continue }
                 guard let job = MeetingMinutesJob.load(store: store, id: record.id), job.waitingForConnectivity == true,
                       connectionRestored || (job.connectivityRetryAfter ?? .distantPast) <= Date(),
                       (try? MeetingMinutesPreparation.setConnectivityWait(false, record: record, store: store,
@@ -4067,6 +4079,13 @@ final class PetModel: NSObject, ObservableObject {
             }
             DispatchQueue.main.async {
                 guard let self, !self.didCleanup else { return }
+                for (record, job) in rejectedOverviews where !self.preparingMinutesIDs.contains(record.id) {
+                    try? MeetingMinutesJob.withCurrentRevisionLock(store: store, id: record.id, expected: job) {
+                        guard store.load(id: record.id) == record else { return }
+                        self.markMinutes(id: record.id, state: "pending", error: nil, store: store)
+                        if !self.summaryPassQueue.contains(record.id) { self.summaryPassQueue.append(record.id) }
+                    }
+                }
                 for id in recovered {
                     self.minutesAttempts[id] = 0
                     self.minutesNotBefore[id] = nil

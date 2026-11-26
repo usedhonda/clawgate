@@ -169,9 +169,44 @@ final class MeetingMinutesOverviewExecutorTests: XCTestCase {
             record: record, store: correctionStore, id: record.id, sessionKey: "agent:overview:main",
             send: { _ in XCTFail("reserved correction only reads"); throw URLError(.badServerResponse) },
             read: { try await correctionWire.read($0) })
+        XCTAssertFalse(correctionReopen.hasAutomaticRecoveryCheckpoint, "a reserved correction must never be sent again")
         let correctedStage = try await correctionReopen.step()
         XCTAssertEqual(correctedStage, .pending)
         XCTAssertEqual(try Data(contentsOf: correctionAccepted), correctionBefore)
+
+        // Recreate the persisted failure produced by the previous app version.
+        let recoveryStore = MeetingStore(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: recoveryStore.root) }
+        try completed.save(store: recoveryStore, id: record.id)
+        let recoveryWire = Wire(evidenceSegmentID: try XCTUnwrap(envelopes.first?.segments.first?.id), requiresCorrection: true)
+        func recoveryExecutor() throws -> MeetingMinutesOverviewExecutor {
+            try MeetingMinutesOverviewExecutor(frozenJob: completed, completedJob: completed,
+                record: record, store: recoveryStore, id: record.id, sessionKey: "agent:overview:main",
+                send: { try await recoveryWire.send($0) }, read: { try await recoveryWire.read($0) })
+        }
+        let initialRecovery = try recoveryExecutor()
+        XCTAssertFalse(initialRecovery.hasAutomaticRecoveryCheckpoint, "do not start a new overview during discovery")
+        _ = try await initialRecovery.step()
+        let directory = recoveryStore.directory(for: record.id)
+        let checkpoint = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: directory,
+            includingPropertiesForKeys: nil).first { $0.lastPathComponent.hasPrefix("minutes-execution-") && $0.pathExtension == "json" })
+        let saved = try JSONDecoder().decode(MeetingMinutesExecutionState.self, from: Data(contentsOf: checkpoint))
+        let checkpointJob = MeetingMinutesJob(fingerprint: saved.fingerprint,
+            envelopes: Array(repeating: try XCTUnwrap(completed.frozenEnvelope), count: answers.count - 1),
+            completed: [], supplementalSnapshot: completed.allSupplementalMaterials)
+        var prior = try XCTUnwrap(MeetingMinutesExecutionState.load(store: recoveryStore, id: record.id, job: checkpointJob))
+        let rejectedDispatch = try XCTUnwrap(prior.recoverableDispatches.first)
+        try await prior.reconcile(rejectedDispatch, read: recoveryWire.read(rejectedDispatch.request),
+            store: recoveryStore, id: record.id)
+        try prior.failTerminal(rejectedDispatch, runId: rejectedDispatch.idempotencyKey, code: "invalid_answer",
+            retryable: false, store: recoveryStore, id: record.id)
+        let discovered = try recoveryExecutor()
+        XCTAssertTrue(discovered.hasAutomaticRecoveryCheckpoint)
+        let resumed = try await discovered.step()
+        XCTAssertEqual(resumed, .recovering)
+        let resumedRequests = await recoveryWire.sentRequests()
+        XCTAssertEqual(resumedRequests.map(\.idempotencyKey), [rejectedDispatch.idempotencyKey,
+            MeetingMinutesExecutionState.answerCorrectionKey(rejectedKey: rejectedDispatch.idempotencyKey)])
 
         // A pre-tree deployment may already own a retained single request.
         // Reopening must consume that exact request, not dispatch a new tree.

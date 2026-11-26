@@ -39,6 +39,7 @@ actor MeetingMinutesOverviewExecutor {
     private var busy = false
     private var correctionRequestKey: String?
     private let correctionRequested: Bool
+    nonisolated let hasAutomaticRecoveryCheckpoint: Bool
 
     init(frozenJob: MeetingMinutesJob, completedJob: MeetingMinutesJob,
          record: MeetingRecord, store: MeetingStore, id: String, sessionKey: String,
@@ -76,6 +77,7 @@ actor MeetingMinutesOverviewExecutor {
               MeetingMinutesSummaryPass.needed(for: completedJob) else {
             overviewJob = nil; input = nil
             ledger = nil; legacySingleRequest = false
+            hasAutomaticRecoveryCheckpoint = false
             return
         }
         let summaryInput = MeetingMinutesSummaryPass.input(for: base, parts: values, record: inputRecord, segments: envelope.segments)
@@ -90,6 +92,7 @@ actor MeetingMinutesOverviewExecutor {
         if let existing = try MeetingMinutesExecutionState.load(store: store, id: id, job: legacyJob) {
             self.overviewJob = legacyJob; self.ledger = existing
             self.legacySingleRequest = true
+            self.hasAutomaticRecoveryCheckpoint = false
             self.correctionRequestKey = correctionRequested ? existing.rejectedAnswerDispatches.first?.idempotencyKey : nil
             return
         }
@@ -103,8 +106,14 @@ actor MeetingMinutesOverviewExecutor {
                                     envelopes: Array(repeating: envelope, count: stageCount), completed: [],
                                     supplementalSnapshot: envelope.supplementalMaterials)
         self.overviewJob = job
-        self.ledger = try MeetingMinutesExecutionState.load(store: store, id: id, job: job)
-            ?? MeetingMinutesExecutionState(job: job)
+        let saved = try MeetingMinutesExecutionState.load(store: store, id: id, job: job)
+        self.ledger = try saved ?? MeetingMinutesExecutionState(job: job)
+        self.hasAutomaticRecoveryCheckpoint = saved.map { state in
+            !state.hasLiveParts && state.rejectedAnswerDispatches.contains { dispatch in
+                dispatch.attempt == 1 && state.parts[dispatch.index].reason == "invalid_answer"
+                    && state.parts[dispatch.index].executionBinding?.matches(dispatch.request) == true
+            }
+        } ?? false
         self.correctionRequestKey = correctionRequested ? self.ledger?.rejectedAnswerDispatches.first?.idempotencyKey : nil
     }
 
@@ -189,10 +198,14 @@ actor MeetingMinutesOverviewExecutor {
                     rewritten = MeetingMinutesSummaryPass.apply(reply, to: base, parts: parsedInput.parts)
                     try MeetingMinutesSecondaryEvidence.validate(rewritten, segments: completedJob.envelopes.flatMap(\.segments))
                 } catch {
+                    let repairable = MeetingMinutesSummaryPass.permitsAnswerCorrection(error)
                     if !revalidating {
                         try ledger.failTerminal(dispatch, runId: dispatch.idempotencyKey,
-                                                code: "invalid_answer", retryable: false,
+                                                code: repairable ? "invalid_answer" : "invalid_answer_unrepairable", retryable: false,
                                                 store: store, id: id)
+                        self.ledger = ledger
+                    } else if !repairable {
+                        try ledger.markRejectedAnswerUnrepairable(dispatch, store: store, id: id)
                         self.ledger = ledger
                     }
                     // The terminal answer is bound to this exact stage. Repair it
@@ -201,7 +214,7 @@ actor MeetingMinutesOverviewExecutor {
                        dispatch.attempt == 1, !ledger.hasLiveParts,
                        ledger.parts[dispatch.index].answerCorrection == nil,
                        ledger.parts[dispatch.index].executionBinding == result.binding,
-                       MeetingMinutesSummaryPass.permitsAnswerCorrection(error) {
+                       repairable {
                         let message = try MeetingMinutesSummaryPass.buildReviewedCorrectionMessage(input: stageInput(index: dispatch.index, ledger: ledger))
                         let correction = try MeetingMinutesJob.withCurrentRevisionLock(store: store, id: id, expected: frozenJob) {
                             try ledger.reserveAnswerCorrection(dispatch, message: message, reviewedPrompt: true, store: store, id: id)

@@ -283,7 +283,7 @@ struct MeetingMinutesExecutionState: Codable, Equatable {
         let old = parts[rejected.index]
         try owner(old, index: rejected.index, attempt: rejected.attempt,
                   key: rejected.idempotencyKey, sessionKey: rejected.sessionKey)
-        guard old.status == .failed, old.reason == "invalid_answer", !old.retryable,
+        guard old.status == .failed, Self.isRejectedAnswerReason(old.reason), !old.retryable,
               old.attempt == 1, old.answerCorrection == nil, old.request == rejected.request,
               let binding = old.executionBinding, binding.matches(rejected.request),
               message != rejected.request.message else { throw LedgerError.notRetryable }
@@ -333,7 +333,7 @@ struct MeetingMinutesExecutionState: Codable, Equatable {
         let old = parts[dispatch.index]
         try owner(old, index: dispatch.index, attempt: dispatch.attempt,
                   key: dispatch.idempotencyKey, sessionKey: dispatch.sessionKey)
-        guard old.status == .failed, old.reason == "invalid_answer", !old.retryable,
+        guard old.status == .failed, Self.isRejectedAnswerReason(old.reason), !old.retryable,
               old.runId == dispatch.idempotencyKey, old.request == dispatch.request,
               old.executionBinding == binding, binding.matches(dispatch.request) else {
             throw LedgerError.invalidTransition
@@ -348,6 +348,18 @@ struct MeetingMinutesExecutionState: Codable, Equatable {
     mutating func failTerminal(_ dispatch: Dispatch, runId: String, code: String, retryable: Bool, store: MeetingStore, id: String) throws {
         guard Self.validCode(code) else { throw LedgerError.invalidTransition }
         try transitionTerminal(dispatch, runId: runId, status: .failed, outcome: nil, reason: code, retryable: retryable, store: store, id: id)
+    }
+
+    private static func isRejectedAnswerReason(_ reason: String?) -> Bool {
+        reason == "invalid_answer" || reason == "invalid_answer_unrepairable"
+    }
+
+    mutating func markRejectedAnswerUnrepairable(_ dispatch: Dispatch, store: MeetingStore, id: String) throws {
+        guard rejectedAnswerDispatches.contains(dispatch) else { throw LedgerError.invalidTransition }
+        guard parts[dispatch.index].reason != "invalid_answer_unrepairable" else { return }
+        var candidate = self
+        candidate.parts[dispatch.index].reason = "invalid_answer_unrepairable"
+        try commit(candidate, store: store, id: id)
     }
 
     /// Persist a definitive server rejection that happened before admission.
@@ -391,7 +403,7 @@ struct MeetingMinutesExecutionState: Codable, Equatable {
 
     var rejectedAnswerDispatches: [Dispatch] {
         parts.compactMap { p in
-            guard p.status == .failed, p.reason == "invalid_answer", !p.retryable,
+            guard p.status == .failed, Self.isRejectedAnswerReason(p.reason), !p.retryable,
                   let request = p.request, let key = p.idempotencyKey,
                   let session = p.sessionKey else { return nil }
             return Dispatch(index: p.index, attempt: p.attempt, idempotencyKey: key,
