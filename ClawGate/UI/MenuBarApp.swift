@@ -55,6 +55,7 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     private var activationObserver: NSObjectProtocol?
     private var petVisibilityObserver: AnyCancellable?
     private var meetingAutoCreator: MeetingAutoCreator?
+    private var minutesResumer: MeetingMinutesResumer?
     private var meetingAutoCreatorObserver: AnyCancellable?
     private var didTeardown = false
     /// Held for the process's life: a cancelled/deallocated signal source stops
@@ -286,6 +287,11 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         meetingAutoCreatorObserver = petModel.$meetingCandidates
             .debounce(for: .seconds(15), scheduler: DispatchQueue.main)
             .sink { autoCreator.consider($0) }
+        let resumer = MeetingMinutesResumer(
+            activeIDs: { [weak self] in self?.petModel.minutesWorkspaceSidebarContext().activeOverviewIDs ?? [] },
+            resume: { [weak self] in self?.petModel.requestMinutes(for: $0, markUserRequested: false) })
+        minutesResumer = resumer
+        resumer.start()
         ambient.onMinutesRequested = { [weak self] record, resume in
             DispatchQueue.main.async {
                 if resume { self?.petModel.resumeMinutes(for: record) }

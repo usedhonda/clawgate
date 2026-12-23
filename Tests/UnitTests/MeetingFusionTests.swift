@@ -151,6 +151,62 @@ final class MeetingFusionTests: XCTestCase {
         XCTAssertTrue(windows.allSatisfy { $0.duration <= 30 && $0.start >= 100 && $0.end <= 200 })
     }
 
+    func testParkedOverviewIsWokenAndSendsTheRefusedRequestAgain() throws {
+        let store = MeetingStore(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: store.root) }
+        var pending = record
+        pending.minutesState = "pending"
+        store.save(pending)
+        let envelope = MeetingMinutesEnvelope.build(record: pending, segments: (0..<2).map { index in
+            TranscriptSegment(startSeconds: Double(index), endSeconds: Double(index + 1),
+                              text: String(repeating: "discussion ", count: 20))
+        })
+        let envelopes = MeetingMinutes.chunked(envelope, maxCharacters: 240)
+        XCTAssertEqual(envelopes.count, 2)
+        let job = MeetingMinutesJob(fingerprint: MeetingMinutesJob.fingerprint(envelope), envelopes: envelopes,
+            completed: envelopes.map { part in
+                MeetingMinutes(title: nil, summary: "Discussion", topics: [], decisions: [], actionItems: [], openQuestions: [],
+                    evidence: [MeetingEvidence(claim: "Discussion", segmentIds: part.segments.map(\.id))],
+                    attendance: nil, language: nil)
+            })
+        try job.save(store: store, id: pending.id)
+        var requests: [MinutesExecutionSendParams] = []
+        // A new model has no parked time, as after the five minutes have passed.
+        func pass() throws {
+            let waiting = MeetingMinutesResumer.waiting(store: store)
+            XCTAssertEqual(waiting.map(\.id), [pending.id])
+            let model = PetModel()
+            defer { model.cleanup() }
+            model.setMeetingStoreForTesting(store)
+            model.setSessionKeyForTesting("agent:main:main")
+            model.setConnectionStateForTesting(.connected)
+            model.suppressLogSendForTesting = true
+            let sent = expectation(description: "overview sent")
+            model.minutesFinalTransportForTesting = (
+                send: { request in
+                    requests.append(request); sent.fulfill()
+                    throw OpenClawError.serverError(code: "UNAVAILABLE", message: "fixture")
+                },
+                read: { request in
+                    try MinutesExecutionRead.validate(JSONDecoder().decode(IncomingPayload.self,
+                        from: Data(#"{"status":"notFound"}"#.utf8)), expected: request)
+                })
+            model.requestMinutes(for: try XCTUnwrap(waiting.first), markUserRequested: false)
+            waitForMinutesPreparation(of: model)
+            wait(for: [sent], timeout: 3)
+        }
+        try pass()
+        try pass()
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(requests.first, requests.last)
+        XCTAssertEqual(MeetingMinutesJob.load(store: store, id: pending.id)?.completed, job.completed)
+        XCTAssertEqual(store.load(id: pending.id)?.minutesState, "pending")
+
+        pending.minutesState = "ready"
+        store.save(pending)
+        XCTAssertTrue(MeetingMinutesResumer.waiting(store: store).isEmpty)
+    }
+
     func testMultipartQueueSkipsEmptyPartAndPublishesOnlyAfterFinalPart() throws {
         let store = MeetingStore(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         defer { try? FileManager.default.removeItem(at: store.root) }

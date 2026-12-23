@@ -345,7 +345,8 @@ stored, and either the Gateway answered the last send with an error or that send
 is less than 24 hours old. The Gateway writes its record before running the model
 and keeps it for at least 48 hours, so within that time `notFound` proves that
 nothing ran; it also admits one key once, so a late duplicate returns the existing
-execution. Each pass resends at most once, then parks for five minutes. An ACKed or
+execution. Each pass resends at most once, then parks for five minutes. A scan every
+five minutes wakes parked meetings whose parts are all written. An ACKed or
 expired request, an older send whose outcome is unknown, and ledgers without a send time
 stay read-only. Indexed part executions are unchanged.
 
