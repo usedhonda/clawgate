@@ -37,6 +37,11 @@ actor MeetingMinutesOverviewExecutor {
     private var ledger: MeetingMinutesExecutionState?
     private let legacySingleRequest: Bool
     private var busy = false
+    /// Reads in a row that got no answer at all. The caller holds the only
+    /// generation slot while it polls, so an unreadable result must give the
+    /// slot back after a while instead of holding up every other meeting.
+    private var unansweredReads = 0
+    static let maxUnansweredReads = 6
     private var correctionRequestKey: String?
     private let correctionRequested: Bool
     nonisolated let hasAutomaticRecoveryCheckpoint: Bool
@@ -175,7 +180,12 @@ actor MeetingMinutesOverviewExecutor {
             }
             let result: MinutesExecutionRead
             do { result = try await read(dispatch.request) }
-            catch { self.ledger = ledger; return .recovering }
+            catch {
+                self.ledger = ledger
+                unansweredReads += 1
+                return unansweredReads < Self.maxUnansweredReads ? .recovering : .unavailable
+            }
+            unansweredReads = 0
             guard result.binding?.matches(dispatch.request) == true else { return .unavailable }
             if result.result == .expired || result.result == .notFound {
                 self.ledger = ledger; return .unavailable

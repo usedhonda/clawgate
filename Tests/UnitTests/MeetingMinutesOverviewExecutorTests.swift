@@ -3,6 +3,52 @@ import CryptoKit
 @testable import ClawGate
 
 final class MeetingMinutesOverviewExecutorTests: XCTestCase {
+    /// 2026-12-23: the Gateway refused every retained execution and every read
+    /// of it. The pass polled without end and no other meeting was written.
+    func testUnreadableResultGivesTheSlotBackWithoutResending() async throws {
+        let record = MeetingRecord(id: "overview-unreadable", source: "manual", startedAt: 0,
+                                   endedAt: 20, timeZone: "UTC", title: "Fixture",
+                                   conferenceCode: nil, participants: [], minutesState: "pending", minutesError: nil)
+        let envelope = MeetingMinutesEnvelope.build(record: record, segments: (0..<2).map { index in
+            TranscriptSegment(startSeconds: Double(index), endSeconds: Double(index + 1),
+                              text: String(repeating: String(index), count: 160))
+        })
+        let envelopes = MeetingMinutes.chunked(envelope, maxCharacters: 120)
+        let answers = envelopes.enumerated().map { index, part in
+            MeetingMinutes(title: "Fixture", summary: "Part \(index + 1)", topics: [], decisions: [],
+                           actionItems: [], openQuestions: [],
+                           evidence: [MeetingEvidence(claim: "Part \(index + 1)", segmentIds: part.segments.map(\.id))],
+                           attendance: nil, language: nil)
+        }
+        let fingerprint = MeetingMinutesJob.fingerprint(envelope)
+        let frozen = MeetingMinutesJob(fingerprint: fingerprint, envelopes: envelopes, completed: [])
+        let completed = MeetingMinutesJob(fingerprint: fingerprint, envelopes: envelopes, completed: answers)
+        let store = MeetingStore(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: store.root) }
+        try frozen.save(store: store, id: record.id)
+        actor Down {
+            var sends = 0
+            func send() throws -> MinutesExecutionAck { sends += 1; throw URLError(.badServerResponse) }
+            func read() throws -> MinutesExecutionRead { throw URLError(.badServerResponse) }
+        }
+        let down = Down()
+        func reopen() throws -> MeetingMinutesOverviewExecutor {
+            try MeetingMinutesOverviewExecutor(frozenJob: frozen, completedJob: completed, record: record,
+                store: store, id: record.id, sessionKey: "agent:overview:main",
+                send: { _ in try await down.send() }, read: { _ in try await down.read() })
+        }
+        let executor = try reopen()
+        var states: [MeetingMinutesOverviewExecutor.State] = []
+        for _ in 0...MeetingMinutesOverviewExecutor.maxUnansweredReads { states.append(try await executor.step()) }
+        XCTAssertEqual(states.last, .unavailable)
+        XCTAssertTrue(states.dropLast().allSatisfy { $0 == .recovering })
+        // The next pass still owns the same request and only reads it.
+        let later = try await reopen().step()
+        XCTAssertEqual(later, .recovering)
+        let sends = await down.sends
+        XCTAssertEqual(sends, 1)
+    }
+
     func testLostAckThenReadPublishesOnceAndReopenDoesNotSend() async throws {
         let record = MeetingRecord(id: "overview-fixture", source: "manual", startedAt: 0,
                                    endedAt: 20, timeZone: "UTC", title: "Fixture",
