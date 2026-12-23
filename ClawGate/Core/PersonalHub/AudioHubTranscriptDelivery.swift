@@ -23,13 +23,14 @@ struct AudioHubTranscriptDelivery {
         }
     }
 
-    /// Delivers and durably dequeues exactly the first pending record.
+    /// Delivers and durably dequeues exactly one pending record, by default the
+    /// first.
     /// Transport/network/receipt failures leave the immutable pending record
     /// untouched. An ambiguous local commit failure requires reopening the
     /// outbox to determine whether the receipt/removal already committed.
     @discardableResult
-    func deliverOne() async throws -> AudioHubOutbox.PendingRecord? {
-        guard let record = try outbox.pending(limit: 1).first else { return nil }
+    func deliverOne(_ selected: AudioHubOutbox.PendingRecord? = nil) async throws -> AudioHubOutbox.PendingRecord? {
+        guard let record = try selected ?? outbox.pending(limit: 1).first else { return nil }
         guard record.original == nil else { throw Error.invalidReceipt }
         let acknowledgement = try await send(record)
         guard acknowledgement.processingReceipt == nil,

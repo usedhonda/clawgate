@@ -34,7 +34,9 @@ production default. Its single private state contains a source UUID created
 once, immutable request bytes, their SHA-256, source record/revision references,
 optional original-file references and the latest acknowledgement. The full
 encoded state must fit the supplied cap. Failure preserves pending records;
-there is no age-based eviction. Audio bytes are not copied into this state.
+there is no age-based eviction. The one exception is a recording whose file is
+gone for good (see "Selected-original upload and missing-source handling").
+Audio bytes are not copied into this state.
 
 Native IDs use `clawgate:native:v1:<source UUID>:<reference/revision digest>`.
 The digest uses length-prefixed UTF-8 fields, not an ambiguous delimiter. Old
@@ -242,12 +244,19 @@ binding is persisted before dequeue and must not change on retry. Processing
 state does not mean transcription has finished. Local originals are never
 deleted by delivery, including after success. If the source has disappeared,
 the capped control state records `source_original_missing`/`coverage=excluded`
-and the pending record remains non-ACKed. If a selected original's content or
+and the pending record remains non-ACKed. When a later pass finds the file still
+absent, while the meetings folder exists, the record is dropped from the queue:
+its frozen hash can never be met again. The registration, checkpoint and gap
+stay in the journal, so it is neither ACKed nor queued again. If a selected original's content or
 identity changes after its reference was frozen, it records
 `source_original_changed`/`coverage=excluded` with the same non-ACK behavior.
 These are observations, not proof that the cause was age pruning or any other
 retention policy. Permission or unsafe-path failures are not mislabeled as
 missing or changed. The existing thirty-day pruning is unchanged.
+
+A recording that cannot be read never holds up the queue. Each pass goes on to
+the records behind it and reports the first such failure at the end. Only a
+missing file leads to removal; a changed or unreadable one stays queued.
 
 ## Pending activation decisions
 
@@ -344,7 +353,7 @@ unrelated append replays the first envelope and native ID. Unknown row clocks
 are durable excluded gaps, never processing-time timestamps.
 Metadata/control byte budgets remain mandatory manifest fields and must match
 the approved values. Installing a manifest is a separate activation step after
-source/mirror checkpoint agreement; source compilation is not that agreement. Missing-source gaps do not authorize queue eviction, file restoration,
+source/mirror checkpoint agreement; source compilation is not that agreement. Missing-source gaps do not authorize file restoration
 or retention extension. Helper crash proofs are not natural source-to-Hub
 delivery or consumer acceptance.
 

@@ -26,8 +26,9 @@ final class AudioHubOriginalTransport {
     }
 
     @discardableResult
-    func deliverOne(outbox: AudioHubOutbox, control: AudioHubControlStore, originalsRoot: URL) async throws -> Bool {
-        guard let record = try outbox.pending(limit: 1).first else { return false }
+    func deliverOne(_ selected: AudioHubOutbox.PendingRecord? = nil, outbox: AudioHubOutbox,
+                    control: AudioHubControlStore, originalsRoot: URL) async throws -> Bool {
+        guard let record = try selected ?? outbox.pending(limit: 1).first else { return false }
         let ack = try await send(record, control: control, originalsRoot: originalsRoot)
         guard let processing = ack.processingReceipt else { throw Failure.invalidReceipt }
         let receipt = try JSONSerialization.data(withJSONObject: [

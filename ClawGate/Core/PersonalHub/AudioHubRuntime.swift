@@ -240,7 +240,7 @@ final class AudioHubRuntime {
             do {
                 try control.removeDelivered(
                     endedBefore: now.addingTimeInterval(-MeetingStore.audioRetentionSeconds).timeIntervalSince1970,
-                    outbox: outbox, audioIsGone: audioIsGone)
+                    outbox: outbox, audioIsGone: { isGone("meetings/\($0)/audio/index.json") })
             } catch { if selectedFailure == nil { selectedFailure = error } }
             if let sourceFailure { throw sourceFailure }
             if let selectedFailure { throw selectedFailure }
@@ -253,14 +253,14 @@ final class AudioHubRuntime {
         }
     }
 
-    /// Only a proven absence counts. An index that cannot be read, or a missing
-    /// meetings folder, says nothing about whether the audio expired.
-    private func audioIsGone(meetingID: String) -> Bool {
+    /// Only a proven absence counts. A file that cannot be read, or a missing
+    /// meetings folder, says nothing about whether the audio is gone for good.
+    private func isGone(_ relativePath: String) -> Bool {
         let meetings = meetingsRoot.appendingPathComponent("meetings").path
-        let index = "\(meetings)/\(meetingID)/audio/index.json"
+        let file = "\(meetingsRoot.path)/\(relativePath)"
         var info = stat()
         guard lstat(meetings, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else { return false }
-        return lstat(index, &info) != 0 && errno == ENOENT
+        return lstat(file, &info) != 0 && errno == ENOENT
     }
 
     private func makeScanner(_ id: String, initial: AudioHubRawTranscriptReader.Checkpoint,
@@ -403,16 +403,30 @@ final class AudioHubRuntime {
         try outbox.pending(limit: Int.max)
     }
 
-    func deliverNext(metadataSender: @escaping AudioHubTranscriptDelivery.Sender) async throws -> AudioHubOutbox.PendingRecord? {
+    private func deliver(_ record: AudioHubOutbox.PendingRecord,
+                         metadataSender: @escaping AudioHubTranscriptDelivery.Sender) async throws {
         try await withDeliverySlot {
-            try await AudioHubTranscriptDelivery(outbox: self.outbox, send: metadataSender).deliverOne()
+            _ = try await AudioHubTranscriptDelivery(outbox: self.outbox, send: metadataSender).deliverOne(record)
         }
     }
 
-    func deliverNext(originalTransport: AudioHubOriginalTransport, originalsRoot: URL) async throws -> Bool {
-        try await withDeliverySlot {
-            try await originalTransport.deliverOne(outbox: self.outbox, control: self.control, originalsRoot: originalsRoot)
+    /// Returns the error of a recording that cannot be read; such a record stays
+    /// queued unless its file is gone for good. That needs the same finding in
+    /// an earlier pass, since a file can be missing while it is being replaced.
+    private func deliver(_ record: AudioHubOutbox.PendingRecord, original: AudioHubOutbox.OriginalReference,
+                         transport: AudioHubOriginalTransport) async throws -> AudioHubOriginalReader.Error? {
+        let missedBefore = try control.upload(externalID: record.externalID)?.gapReason == "source_original_missing"
+        do {
+            try await withDeliverySlot {
+                _ = try await transport.deliverOne(record, outbox: self.outbox, control: self.control,
+                                                   originalsRoot: self.meetingsRoot)
+            }
+        } catch let error as AudioHubOriginalReader.Error {
+            guard error == .missingOriginal, missedBefore, isGone(original.sourceRelativePath) else { return error }
+            // The journal already names the gap, so the recording is not lost silently.
+            try outbox.discard(externalID: record.externalID, expectedEnvelope: record.envelope)
         }
+        return nil
     }
 
     /// Bounded work units; a full batch requests another pass, never silently
@@ -441,21 +455,34 @@ final class AudioHubRuntime {
         return more
     }
 
+    /// Send up to `limit` records in order. A recording that cannot be read is
+    /// passed over so that it never holds up what is queued behind it; its error
+    /// is thrown at the end, which brings the next attempt.
     @discardableResult
     func drain(metadataSender: @escaping AudioHubTranscriptDelivery.Sender,
                originalTransport: AudioHubOriginalTransport? = nil,
                limit: Int = 64) async throws -> Bool {
         guard limit > 0 else { throw Failure.malformedManifest }
-        for _ in 0..<limit {
+        var unreadable = Set<String>()
+        var firstError: AudioHubOriginalReader.Error?
+        var handled = 0
+        while handled < limit {
             try Task.checkCancellation()
-            guard let record = try outbox.pending(limit: 1).first else { return false }
-            if record.original == nil {
-                _ = try await deliverNext(metadataSender: metadataSender)
-            } else {
+            guard let record = try outbox.pending(limit: unreadable.count + 1)
+                .first(where: { !unreadable.contains($0.externalID) }) else { break }
+            if let original = record.original {
                 guard let originalTransport else { throw Failure.unconfigured }
-                _ = try await deliverNext(originalTransport: originalTransport, originalsRoot: meetingsRoot)
+                if let error = try await deliver(record, original: original, transport: originalTransport) {
+                    unreadable.insert(record.externalID)
+                    if firstError == nil { firstError = error }
+                    continue
+                }
+            } else {
+                try await deliver(record, metadataSender: metadataSender)
             }
+            handled += 1
         }
+        if let firstError { throw firstError }
         return !(try outbox.pending(limit: 1)).isEmpty
     }
 

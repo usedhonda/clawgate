@@ -445,6 +445,12 @@ final class AudioHubControlStore {
         return upload
     }
 
+    func upload(externalID: String) throws -> Upload? {
+        lock.lock(); defer { lock.unlock() }
+        guard !storageFailed else { throw Failure.storageFailed }
+        return state.uploads?[externalID]
+    }
+
     func updateUpload(externalID: String, expected: Upload, uploadID: String? = nil,
                       offset: Int64? = nil, finalized: Bool = false,
                       binding: HubAudioAdmission.Binding? = nil, missing: Bool = false,
@@ -467,6 +473,8 @@ final class AudioHubControlStore {
         }
         if missing { upload.gapReason = "source_original_missing"; upload.gapCoverage = "excluded" }
         if changed { upload.gapReason = "source_original_changed"; upload.gapCoverage = "excluded" }
+        // A gap found again on every attempt must not rewrite the journal.
+        if upload == expected { return upload }
         var candidate = state; candidate.uploads?[externalID] = upload
         guard Self.valid(candidate) else { throw Failure.invalidState }
         try replace(candidate)

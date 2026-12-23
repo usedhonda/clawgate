@@ -148,6 +148,17 @@ final class AudioHubOutbox {
 
     /// Parent validates receipt semantics before calling this method. The snapshot payload must match exactly.
     func acknowledge(externalID: String, expectedEnvelope: Data, receipt: Data) throws {
+        try remove(externalID: externalID, expectedEnvelope: expectedEnvelope,
+                   acknowledgement: Acknowledgement(externalID: externalID, receipt: receipt))
+    }
+
+    /// Drop a record that can never be sent, without a receipt. The caller has
+    /// already saved the reason in the control journal.
+    func discard(externalID: String, expectedEnvelope: Data) throws {
+        try remove(externalID: externalID, expectedEnvelope: expectedEnvelope, acknowledgement: nil)
+    }
+
+    private func remove(externalID: String, expectedEnvelope: Data, acknowledgement: Acknowledgement?) throws {
         lock.lock(); defer { lock.unlock() }
         guard !storageFailed else { throw Error.ioFailure }
         try ensureCurrentState()
@@ -157,7 +168,7 @@ final class AudioHubOutbox {
               record.bodySHA256 == Self.sha256(expectedEnvelope) else { throw Error.payloadMismatch }
         var candidate = state
         candidate.pending.remove(at: index)
-        candidate.latestAcknowledgement = Acknowledgement(externalID: externalID, receipt: receipt)
+        if let acknowledgement { candidate.latestAcknowledgement = acknowledgement }
         try persistCandidate(candidate)
         state = candidate
     }

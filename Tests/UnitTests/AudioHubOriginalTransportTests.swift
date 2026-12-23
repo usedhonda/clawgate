@@ -119,6 +119,112 @@ final class AudioHubOriginalTransportTests: XCTestCase {
         XCTAssertEqual(try queue().pending(limit: 1).first, record)
     }
 
+    /// Recordings that cannot be read are first in the queue. What is behind
+    /// them is still sent, and one whose file stays missing leaves the queue.
+    func testUnreadableRecordingsDoNotHoldUpTheQueueAndAMissingOneLeavesIt() async throws {
+        let files = FileManager.default
+        let originals = root.appendingPathComponent("originals"), sessions = root.appendingPathComponent("sessions")
+        let manifest = AudioHubActivationManifest(version: 2,
+            maxMetadataBytes: AudioHubActivationManifest.approvedMetadataBytes,
+            maxControlBytes: AudioHubActivationManifest.approvedControlBytes, sessions: [],
+            committedOriginals: [.init(meetingID: "other", chunkID: "old", sha256: String(repeating: "a", count: 64),
+                byteLength: 1, sourceChunk: .init(id: "old", source: "mic", startedAt: 1, endedAt: 2))])
+        let manifestFile = root.appendingPathComponent("activation.json")
+        try JSONEncoder().encode(manifest).write(to: manifestFile)
+        try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: manifestFile.path)
+        func open() throws -> AudioHubRuntime {
+            try XCTUnwrap(AudioHubRuntime(manifestURL: manifestFile, sessionsRoot: sessions, meetingsRoot: originals,
+                runtimeRoot: root.appendingPathComponent("runtime"), provisionLoader: { nil }))
+        }
+        var runtime = try open()
+        let audio = file.deletingLastPathComponent()
+        var rows: [MeetingAudioArchive.Chunk] = []
+        for name in ["gone", "changed", "back", "good"] {
+            try Data(name.utf8).write(to: audio.appendingPathComponent(name))
+            rows.append(.init(id: name, source: "mic", startedAt: 1, endedAt: 2, fileName: name))
+            let index = try JSONEncoder().encode(rows)
+            try runtime.registerSelectedCommit(meetingID: "example", indexData: index)
+            try index.write(to: audio.appendingPathComponent("index.json"), options: .atomic)
+            try runtime.recover()
+        }
+        let raw = sessions.appendingPathComponent("live/transcripts/raw.jsonl")
+        try files.createDirectory(at: raw.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var segment = TranscriptSegment(startSeconds: 0, endSeconds: 1, text: "fixture")
+        segment.capturedAt = 1_700_000_000
+        try AmbientRawTranscriptAppender.append([segment], to: raw) { try? runtime.registerRawWriter(sessionID: "live", snapshot: $0) }
+        _ = try runtime.scanAvailable()
+        func names() throws -> [String] {
+            try runtime.pendingRecords().map { $0.original.map { ($0.sourceRelativePath as NSString).lastPathComponent } ?? "text" }
+        }
+        XCTAssertEqual(try names(), ["gone", "changed", "back", "good", "text"])
+        try files.removeItem(at: audio.appendingPathComponent("gone"))
+        try Data("CHANGED".utf8).write(to: audio.appendingPathComponent("changed"))
+        try files.moveItem(at: audio.appendingPathComponent("back"), to: root.appendingPathComponent("back"))
+
+        let all = try runtime.pendingRecords()
+        var posted: [String] = []
+        Stub.handler = { request, body in
+            let path = request.url!.path
+            if path == "/v1/capabilities" { return (200, try self.caps()) }
+            if path == "/v1/uploads" { return (201, try self.json(["upload_id": self.uploadID])) }
+            if request.httpMethod == "PUT" { return (200, try self.json(["next_offset": body.count])) }
+            if path.hasSuffix("/finalize") {
+                let sha = (try JSONSerialization.jsonObject(with: body) as? [String: Any])?["sha256"] ?? ""
+                return (200, try self.json(["blob_sha256": sha]))
+            }
+            let record = try XCTUnwrap(all.first { $0.envelope == body })
+            posted.append((record.original!.sourceRelativePath as NSString).lastPathComponent)
+            return (201, try self.receipt(record))
+        }
+        func pass(limit: Int = 64) async throws -> AudioHubOriginalReader.Error? {
+            do {
+                _ = try await runtime.drain(metadataSender: { record in
+                    posted.append("text")
+                    return try HubAudioAdmission.validate(response: self.json(["storage_receipt": ["receipt_version": 1,
+                        "source": "clawgate", "external_id": record.externalID, "event_id": self.eventID,
+                        "sha256": NSNull(), "byte_length": 0, "ingest_sequence": 1]]),
+                        externalID: record.externalID, sha256: nil, byteLength: 0, pipeline: nil)
+                }, originalTransport: transport(), limit: limit)
+                return nil
+            } catch let error as AudioHubOriginalReader.Error { return error }
+        }
+        // Skipped recordings do not use up the batch either.
+        var failure = try await pass(limit: 2)
+        XCTAssertEqual(failure, .missingOriginal)
+        XCTAssertEqual(posted, ["good", "text"])
+        XCTAssertEqual(try names(), ["gone", "changed", "back"])
+
+        // A missing meetings folder proves nothing about a single file.
+        let meetings = originals.appendingPathComponent("meetings"), aside = root.appendingPathComponent("aside")
+        try files.moveItem(at: meetings, to: aside)
+        failure = try await pass()
+        XCTAssertEqual(failure, .missingOriginal)
+        XCTAssertEqual(try names(), ["gone", "changed", "back"])
+        try files.moveItem(at: aside, to: meetings)
+
+        try files.moveItem(at: root.appendingPathComponent("back"), to: audio.appendingPathComponent("back"))
+        failure = try await pass()
+        XCTAssertEqual(failure, .contentMismatch)
+        XCTAssertEqual(posted, ["good", "text", "back"])
+        XCTAssertEqual(try names(), ["changed"])
+        // Finding the same gap again leaves the journal file alone.
+        let journalPath = root.appendingPathComponent("runtime/control/control.json").path
+        let inode = try files.attributesOfItem(atPath: journalPath)[.systemFileNumber] as? Int
+        _ = try await pass()
+        XCTAssertEqual(try files.attributesOfItem(atPath: journalPath)[.systemFileNumber] as? Int, inode)
+
+        // The gap stays on record and the recording is not queued again.
+        runtime = try open()
+        try runtime.recover()
+        XCTAssertEqual(try names(), ["changed"])
+        let journal = try XCTUnwrap(JSONSerialization.jsonObject(with:
+            Data(contentsOf: root.appendingPathComponent("runtime/control/control.json"))) as? [String: Any])
+        XCTAssertEqual((journal["selectedRegistrations"] as? [String: Any])?.count, 4)
+        let upload = try XCTUnwrap((journal["uploads"] as? [String: Any])?[all[0].externalID] as? [String: Any])
+        XCTAssertEqual(upload["gapReason"] as? String, "source_original_missing")
+        XCTAssertNil(upload["binding"])
+    }
+
     func testChangedOriginalRecordsDurableGapWithoutPostOrAck() async throws {
         let q = try queue(); let c = try control(); let record = try enqueue(Data("fixture".utf8), into: q)
         try Data("changed".utf8).write(to: file)
