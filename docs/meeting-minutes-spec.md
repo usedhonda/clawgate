@@ -357,7 +357,9 @@ when that run is over without a result, and the key stays bound to that failure.
 overview pass therefore stores the failure, then sends the same message under a new
 key: once per pass, at most three times per stage without the owner. After that the
 meeting is marked failed and each explicit resume allows one more. These sends do not
-count as attempts, so the one-time answer correction stays available. Every other
+count as attempts, so the one-time answer correction stays available. The Gateway marks
+both codes `retriable: false`, which refers to the old key; the overview pass alone
+uses a new one, as an exception to the no-re-key rules elsewhere here. Every other
 failure, including `execution_failed`, still ends the pass.
 Indexed part executions are unchanged.
 
@@ -1005,7 +1007,7 @@ The dedicated final pass uses a deterministic balanced reduction tree: each stag
 
 Both destination publishers expose an explicit `stageSupersession` operation. The migration caller must first verify both deployed consumers and exact target revision readbacks. The operation preserves exact snapshot bytes/output revision, advances only its own ledger ordinal, and uses that destination's normal drain; it does not start automatically from a merge flag or missing enumeration entry. A successful call confirms staging, not delivery or search acceptance. Each destination independently validates and retains its `superseded` receipt. Such a receipt is terminal for its entry and must not stop delivery of later entries. A normal accepted-file scan never clears a pointer; restoration requires an explicit newer ordinal.
 
-The exact-revision retained-execution pilot uses the Gateway hello's canonical main session key, not the ordinary `:minutes` chat suffix. The full isolation/nonprojection/retention tuple and authenticated admin/device/profile admission remain mandatory. This correction does not activate the pilot for new meetings, broaden authority, or reroute ordinary minutes chat. Stored requests are never re-keyed after dispatch; uncertain or expired executions remain read-only recovery states. Source compatibility and local compilation do not establish live admission.
+The exact-revision retained-execution pilot uses the Gateway hello's canonical main session key, not the ordinary `:minutes` chat suffix. The full isolation/nonprojection/retention tuple and authenticated admin/device/profile admission remain mandatory. This correction does not activate the pilot for new meetings, broaden authority, or reroute ordinary minutes chat. Stored requests are never re-keyed after dispatch, except an interrupted overview request (see "Resending an overview request that was never admitted"); uncertain or expired executions remain read-only recovery states. Source compatibility and local compilation do not establish live admission.
 
 Ordinary multipart completion now queues a retained final pass rather than a new ordinary `chat.send` summary request. The existing dedicated connection must confirm the exact purpose, authenticated admin/profile and advertised result method before any stage is reserved. No authority is added and an unavailable connection keeps the prior accepted document and completed parts, with a visible waiting state and bounded recovery cadence. A new normal-socket failure cannot complete this retained owner. Disconnect cancels only the local polling task; the original durable request is reopened on reconnect/restart, without redispatching it or falling back to ordinary chat. After six reads in a row without any answer the pass is parked for the service recovery interval, still without a resend, so one unreadable result cannot hold the generation slot against other meetings. The independent exact-revision pilot continues to govern part-generation rollout; this final-pass transition does not enable indexed part generation for all meetings.
 
