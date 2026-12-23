@@ -159,8 +159,8 @@ final class MeetingMinutesOverviewExecutorTests: XCTestCase {
         XCTAssertEqual(sends, 1)
     }
 
-    func testInterruptedRunIsSentAgainUnderANewKeyAndGivesUpAfterThree() async throws {
-        for code in ["interrupted", "execution_admission_interrupted"] {
+    func testRunWithoutAResultIsSentAgainUnderANewKeyAndGivesUpAfterThree() async throws {
+        for code in ["interrupted", "execution_admission_interrupted", "execution_failed"] {
             let gate = Gate(.admit), open = try resumablePasses(gate)
             let first = try open(0, false)
             var state = try await first.step()
@@ -193,7 +193,7 @@ final class MeetingMinutesOverviewExecutorTests: XCTestCase {
     func testOtherFailuresAreNotSentAgain() async throws {
         let gate = Gate(.admit), open = try passes(gate)
         _ = try await open(0).step()
-        await gate.fail("execution_failed")
+        await gate.fail("execution_output_rejected")
         var state = try await open(0).step()
         XCTAssertEqual(state, .failed)
         state = try await open(0).step()

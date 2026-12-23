@@ -59,9 +59,9 @@ struct MeetingMinutesExecutionState: Codable, Equatable {
         var submittedAt: Double? = nil
         /// The Gateway answered the latest send with an error instead of an ACK.
         var refused: Bool? = nil
-        /// Times this part was sent under a new key because the Gateway recorded
-        /// the previous request and then stopped before finishing it. `attempt`
-        /// does not count these: no answer was ever judged.
+        /// Times this part was sent under a new key because the previous run
+        /// ended without a result. `attempt` does not count these: no answer was
+        /// ever judged.
         var interruptions: Int? = nil
     }
     struct Dispatch: Equatable {
@@ -412,11 +412,12 @@ struct MeetingMinutesExecutionState: Codable, Equatable {
     }
 
     /// Terminal codes the Gateway writes only when a recorded request ended
-    /// without a result: it never started, or the process running it is gone.
-    static let interruptionCodes: Set<String> = ["interrupted", "execution_admission_interrupted"]
+    /// without a result: it never started, the process running it is gone, or
+    /// the model call itself failed.
+    static let interruptionCodes: Set<String> = ["interrupted", "execution_admission_interrupted", "execution_failed"]
     static let maxAutomaticInterruptions = 3
 
-    /// The part that failed only because the Gateway stopped, if there is one.
+    /// The part whose last run ended without a result, if there is one.
     var interruptedPart: Part? {
         parts.first { $0.status == .failed && $0.reason.map(Self.interruptionCodes.contains) == true }
     }

@@ -351,16 +351,17 @@ six minutes wakes parked meetings whose parts are all written. An ACKed or
 expired request, an older send whose outcome is unknown, and ledgers without a send time
 stay read-only.
 
-A request the Gateway recorded and then stopped working on reads back as the terminal
-error `interrupted` or `execution_admission_interrupted`. The Gateway writes these only
-when that run is over without a result, and the key stays bound to that failure. The
-overview pass therefore stores the failure, then sends the same message under a new
-key: once per pass, at most three times per stage without the owner. After that the
-meeting is marked failed and each explicit resume allows one more. These sends do not
-count as attempts, so the one-time answer correction stays available. The Gateway marks
-both codes `retriable: false`, which refers to the old key; the overview pass alone
-uses a new one, as an exception to the no-re-key rules elsewhere here. Every other
-failure, including `execution_failed`, still ends the pass.
+A recorded request that produced no result reads back as the terminal error
+`interrupted`, `execution_admission_interrupted` or `execution_failed`: the Gateway
+stopped, the run never started, or the model call failed. The Gateway writes these only
+when that run is over, and the key stays bound to that failure. The overview pass
+therefore stores the failure, then sends the same message under a new key: once per
+pass, at most three times per stage without the owner. After that the meeting is marked
+failed and each explicit resume allows one more. These sends do not count as attempts,
+so the one-time answer correction stays available. The Gateway marks all three codes
+`retriable: false`, which refers to the old key; the overview pass alone uses a new one,
+as an exception to the no-re-key rules elsewhere here. Every other failure, including
+`execution_output_rejected` and an abort, still ends the pass.
 Indexed part executions are unchanged.
 
 ### Automatic in-person meetings
