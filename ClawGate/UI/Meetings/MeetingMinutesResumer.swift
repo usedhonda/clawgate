@@ -5,7 +5,9 @@ import Foundation
 /// without this, an idle app would not look at the queue again until a
 /// reconnect or some unrelated request finished.
 final class MeetingMinutesResumer {
-    static let intervalSeconds: TimeInterval = 300
+    /// Longer than one parked wait plus the pass before it (up to about 30 s of
+    /// unanswered reads), so a scan never lands just before the wait ends.
+    static let intervalSeconds: TimeInterval = PetModel.minutesServiceRecoverySeconds + 60
 
     private let store: MeetingStore
     private let activeIDs: () -> Set<String>

@@ -139,6 +139,7 @@ server's exact `invalid_request` error response. The executor records this as
 `admissionRejected` with the immutable reserved request, key and fingerprint,
 but without an execution binding or fabricated run/terminal result. Reopening
 the ledger reports the rejection and never resends or performs a result read.
+This applies to indexed parts; the overview resend is described below.
 All other send failures, including timeouts and unknown ACKs, remain
 recoverable same-request owners and are read-only on reopen.
 
@@ -346,9 +347,11 @@ is less than 24 hours old. The Gateway writes its record before running the mode
 and keeps it for at least 48 hours, so within that time `notFound` proves that
 nothing ran; it also admits one key once, so a late duplicate returns the existing
 execution. Each pass resends at most once, then parks for five minutes. A scan every
-five minutes wakes parked meetings whose parts are all written. An ACKed or
+six minutes wakes parked meetings whose parts are all written. An ACKed or
 expired request, an older send whose outcome is unknown, and ledgers without a send time
-stay read-only. Indexed part executions are unchanged.
+stay read-only. A request the Gateway recorded and then interrupted reads back as a
+failure, so the meeting is marked failed and waits for the owner to resume it.
+Indexed part executions are unchanged.
 
 ### Automatic in-person meetings
 
