@@ -74,9 +74,9 @@ def main():
         counts["selected_meetings"] += 1
         # The source supplies absolute meeting/chunk and per-segment capture
         # times; no transcript completion time is promoted to utterance time.
-        descriptor = [record_path.stat().st_mtime_ns,
-                      index_path.stat().st_mtime_ns if index_path.is_file() else None,
-                      transcript_path.stat().st_mtime_ns if transcript_path.is_file() else None]
+        # Only what the events carry decides whether a meeting is sent again. The app
+        # rewrites meeting.json every few minutes, so its modification time does not.
+        descriptor = [record["startedAt"], transcript]
         files = []
         for chunk in chunks:
             if (not isinstance(chunk, dict) or not isinstance(chunk.get("fileName"), str) or
@@ -89,7 +89,7 @@ def main():
                 continue
             files.append((chunk, path))
             stat = path.stat()
-            descriptor.append((chunk.get("id"), stat.st_size, stat.st_mtime_ns))
+            descriptor.append((chunk, stat.st_size, stat.st_mtime_ns))
         signature = digest(json.dumps(descriptor, sort_keys=True).encode())
         if checkpoint.get(directory.name) == signature:
             counts["unchanged_meetings"] += 1
