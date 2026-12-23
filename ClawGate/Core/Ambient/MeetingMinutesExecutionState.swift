@@ -59,6 +59,10 @@ struct MeetingMinutesExecutionState: Codable, Equatable {
         var submittedAt: Double? = nil
         /// The Gateway answered the latest send with an error instead of an ACK.
         var refused: Bool? = nil
+        /// Times this part was sent under a new key because the Gateway recorded
+        /// the previous request and then stopped before finishing it. `attempt`
+        /// does not count these: no answer was ever judged.
+        var interruptions: Int? = nil
     }
     struct Dispatch: Equatable {
         let index: Int; let attempt: Int; let idempotencyKey: String
@@ -407,6 +411,41 @@ struct MeetingMinutesExecutionState: Codable, Equatable {
         try commit(candidate, store: store, id: id)
     }
 
+    /// Terminal codes the Gateway writes only when a recorded request ended
+    /// without a result: it never started, or the process running it is gone.
+    static let interruptionCodes: Set<String> = ["interrupted", "execution_admission_interrupted"]
+    static let maxAutomaticInterruptions = 3
+
+    /// The part that failed only because the Gateway stopped, if there is one.
+    var interruptedPart: Part? {
+        parts.first { $0.status == .failed && $0.reason.map(Self.interruptionCodes.contains) == true }
+    }
+
+    /// Send an interrupted part again: same message, new key, because the old
+    /// key is permanently bound to the recorded failure.
+    mutating func reserveAfterInterruption(index: Int, store: MeetingStore, id: String) throws -> Dispatch {
+        guard parts.indices.contains(index), !hasLiveParts else { throw LedgerError.invalidTransition }
+        let old = parts[index]
+        guard old.status == .failed, let reason = old.reason, Self.interruptionCodes.contains(reason),
+              let previous = old.request, old.executionBinding?.matches(previous) == true else {
+            throw LedgerError.notRetryable
+        }
+        let request = MinutesExecutionSendParams(sessionKey: previous.sessionKey, message: previous.message,
+                                                 idempotencyKey: UUID().uuidString)
+        var part = old
+        part.status = .submitting; part.reason = nil; part.retryable = false
+        part.request = request; part.requestFingerprint = try request.requestFingerprint()
+        part.idempotencyKey = request.idempotencyKey
+        part.runId = nil; part.executionBinding = nil
+        part.submittedAt = Date().timeIntervalSince1970; part.refused = nil
+        part.interruptions = (old.interruptions ?? 0) + 1
+        var candidate = self
+        candidate.parts[index] = part
+        try commit(candidate, store: store, id: id)
+        return Dispatch(index: index, attempt: part.attempt, idempotencyKey: request.idempotencyKey,
+                        sessionKey: request.sessionKey, request: request)
+    }
+
     /// Persist a definitive server rejection that happened before admission.
     /// The reserved request/key remain immutable; no binding or run id is
     /// invented, and this status is never retryable.
@@ -466,9 +505,11 @@ struct MeetingMinutesExecutionState: Codable, Equatable {
                       correction.rejectedAttempt == 1, p.attempt == 2,
                       correction.rejectedBinding.matches(correction.rejectedRequest),
                       correction.rejectedRequest.sessionKey == p.sessionKey,
-                      p.idempotencyKey == Self.answerCorrectionKey(rejectedKey: correction.rejectedRequest.idempotencyKey)
+                      p.interruptions != nil
+                        || p.idempotencyKey == Self.answerCorrectionKey(rejectedKey: correction.rejectedRequest.idempotencyKey)
                 else { return false }
             }
+            guard p.interruptions.map({ $0 > 0 && p.attempt > 0 }) ?? true else { return false }
             guard p.attempt >= 0, p.envelopeHash.count == 64, p.envelopeHash.allSatisfy(\.isHexDigit) else { return false }
             let ownerValid = p.attempt > 0 && p.idempotencyKey.flatMap(UUID.init(uuidString:)) != nil &&
                 p.sessionKey.map(Self.validSession) == true

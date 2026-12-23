@@ -44,6 +44,8 @@ actor MeetingMinutesOverviewExecutor {
     static let maxUnansweredReads = 6
     /// One send of an unadmitted request per pass; the caller parks in between.
     private var resent = false
+    /// Likewise one new key for an interrupted request per pass.
+    private var renewed = false
     private let now: () -> Date
     private var correctionRequestKey: String?
     private let correctionRequested: Bool
@@ -254,7 +256,8 @@ actor MeetingMinutesOverviewExecutor {
             case .failed(let code, let retryable):
                 try ledger.failTerminal(dispatch, runId: dispatch.idempotencyKey,
                                         code: code, retryable: retryable, store: store, id: id)
-                self.ledger = ledger; return .failed
+                self.ledger = ledger
+                return try await renewInterrupted(ledger) ?? .failed
             case .aborted:
                 try ledger.failTerminal(dispatch, runId: dispatch.idempotencyKey,
                                         code: "aborted", retryable: false, store: store, id: id)
@@ -266,6 +269,7 @@ actor MeetingMinutesOverviewExecutor {
             return .completed(published)
         }
 
+        if let state = try await renewInterrupted(ledger) { return state }
         guard !ledger.parts.contains(where: { $0.status == .failed }),
               let index = ledger.parts.firstIndex(where: { $0.status != .completed }),
               let stage = try? stageInput(index: index, ledger: ledger),
@@ -274,6 +278,21 @@ actor MeetingMinutesOverviewExecutor {
         }
         let dispatch = try ledger.reserve(index: index, sessionKey: sessionKey, message: message,
                                           store: store, id: id)
+        return try await submit(dispatch, ledger: ledger)
+    }
+
+    /// Nil when no part was interrupted, or when it was interrupted so often
+    /// that only the owner's explicit resume may try again.
+    private func renewInterrupted(_ current: MeetingMinutesExecutionState) async throws -> State? {
+        guard let part = current.interruptedPart, !current.hasLiveParts else { return nil }
+        let automatic = (part.interruptions ?? 0) < MeetingMinutesExecutionState.maxAutomaticInterruptions
+        guard automatic || (correctionRequested && !renewed) else { return nil }
+        guard !renewed else { return .unavailable }
+        renewed = true
+        var ledger = current
+        let dispatch = try MeetingMinutesJob.withCurrentRevisionLock(store: store, id: id, expected: frozenJob) {
+            try ledger.reserveAfterInterruption(index: part.index, store: store, id: id)
+        }
         return try await submit(dispatch, ledger: ledger)
     }
 

@@ -55,10 +55,12 @@ final class MeetingMinutesOverviewExecutorTests: XCTestCase {
         enum Mode { case refuse, drop, admit }
         var mode: Mode
         var absent = true
+        var terminalCode: String?
         var requests: [MinutesExecutionSendParams] = []
         init(_ mode: Mode) { self.mode = mode }
         func set(_ mode: Mode) { self.mode = mode }
         func keepRecord() { absent = false }
+        func fail(_ code: String?) { absent = false; terminalCode = code }
         func send(_ request: MinutesExecutionSendParams) throws -> MinutesExecutionAck {
             requests.append(request)
             switch mode {
@@ -71,7 +73,8 @@ final class MeetingMinutesOverviewExecutorTests: XCTestCase {
         }
         func read(_ request: MinutesExecutionSendParams) throws -> MinutesExecutionRead {
             let object = absent ? try JSONDecoder().decode(IncomingPayload.self, from: Data(#"{"status":"notFound"}"#.utf8))
-                : try payload(request, ["status": "expired"])
+                : try payload(request, terminalCode.map { ["status": "terminal", "resultRetentionExpiresAt": 1_800_000_000_000,
+                    "terminal": ["kind": "error", "code": $0, "retriable": false]] } ?? ["status": "expired"])
             return try MinutesExecutionRead.validate(object, expected: request)
         }
         private func payload(_ request: MinutesExecutionSendParams, _ extra: [String: Any]) throws -> IncomingPayload {
@@ -89,6 +92,11 @@ final class MeetingMinutesOverviewExecutorTests: XCTestCase {
 
     /// Returns a factory, so each call reopens the ledger like an app restart.
     private func passes(_ gate: Gate) throws -> (Double) throws -> MeetingMinutesOverviewExecutor {
+        let open = try resumablePasses(gate)
+        return { try open($0, false) }
+    }
+
+    private func resumablePasses(_ gate: Gate) throws -> (Double, Bool) throws -> MeetingMinutesOverviewExecutor {
         let record = MeetingRecord(id: "overview-resend", source: "manual", startedAt: 0, endedAt: 20, timeZone: "UTC",
             title: "Fixture", conferenceCode: nil, participants: [], minutesState: "pending", minutesError: nil)
         let envelope = MeetingMinutesEnvelope.build(record: record, segments: (0..<2).map { index in
@@ -108,11 +116,11 @@ final class MeetingMinutesOverviewExecutorTests: XCTestCase {
         let store = MeetingStore(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         addTeardownBlock { try? FileManager.default.removeItem(at: store.root) }
         try frozen.save(store: store, id: record.id)
-        return { hours in
+        return { hours, explicit in
             try MeetingMinutesOverviewExecutor(frozenJob: frozen, completedJob: completed, record: record,
                 store: store, id: record.id, sessionKey: "agent:overview:main",
                 send: { try await gate.send($0) }, read: { try await gate.read($0) },
-                now: { Date().addingTimeInterval(hours * 3600) })
+                correctionRequested: explicit, now: { Date().addingTimeInterval(hours * 3600) })
         }
     }
 
@@ -148,6 +156,49 @@ final class MeetingMinutesOverviewExecutorTests: XCTestCase {
         let parked = try await openOld(25).step()
         XCTAssertEqual(parked, .unavailable)
         let sends = await old.requests.count
+        XCTAssertEqual(sends, 1)
+    }
+
+    func testInterruptedRunIsSentAgainUnderANewKeyAndGivesUpAfterThree() async throws {
+        for code in ["interrupted", "execution_admission_interrupted"] {
+            let gate = Gate(.admit), open = try resumablePasses(gate)
+            let first = try open(0, false)
+            var state = try await first.step()
+            XCTAssertEqual(state, .pending)
+            await gate.fail(code)
+            state = try await first.step()
+            XCTAssertEqual(state, .pending, "the same message goes out under a new key")
+            state = try await first.step()
+            XCTAssertEqual(state, .unavailable, "one new key per pass")
+            for _ in 0..<2 {
+                let pass = try open(0, false)
+                state = try await pass.step()
+                XCTAssertEqual(state, .pending)
+                _ = try await pass.step()
+            }
+            state = try await open(0, false).step()
+            XCTAssertEqual(state, .failed)
+            var sent = await gate.requests
+            XCTAssertEqual(sent.count, 4)
+            XCTAssertEqual(Set(sent.map(\.idempotencyKey)).count, 4)
+            XCTAssertEqual(Set(sent.map(\.message)).count, 1)
+            // The owner's explicit resume is allowed one more.
+            state = try await open(0, true).step()
+            XCTAssertEqual(state, .pending)
+            sent = await gate.requests
+            XCTAssertEqual(sent.count, 5)
+        }
+    }
+
+    func testOtherFailuresAreNotSentAgain() async throws {
+        let gate = Gate(.admit), open = try passes(gate)
+        _ = try await open(0).step()
+        await gate.fail("execution_failed")
+        var state = try await open(0).step()
+        XCTAssertEqual(state, .failed)
+        state = try await open(0).step()
+        XCTAssertEqual(state, .failed)
+        let sends = await gate.requests.count
         XCTAssertEqual(sends, 1)
     }
 
@@ -365,6 +416,21 @@ final class MeetingMinutesOverviewExecutorTests: XCTestCase {
         let resumedRequests = await recoveryWire.sentRequests()
         XCTAssertEqual(resumedRequests.map(\.idempotencyKey), [rejectedDispatch.idempotencyKey,
             MeetingMinutesExecutionState.answerCorrectionKey(rejectedKey: rejectedDispatch.idempotencyKey)])
+
+        // The Gateway may stop during the correction too. Its message survives
+        // under a new key, and the ledger still loads.
+        var corrected = try XCTUnwrap(MeetingMinutesExecutionState.load(store: recoveryStore, id: record.id, job: checkpointJob))
+        let correction = try XCTUnwrap(corrected.recoverableDispatches.first)
+        let stopped = Gate(.admit)
+        await stopped.fail("interrupted")
+        try await corrected.reconcile(correction, read: stopped.read(correction.request), store: recoveryStore, id: record.id)
+        try corrected.failTerminal(correction, runId: correction.idempotencyKey, code: "interrupted",
+            retryable: false, store: recoveryStore, id: record.id)
+        let renewed = try corrected.reserveAfterInterruption(index: correction.index, store: recoveryStore, id: record.id)
+        XCTAssertNotEqual(renewed.idempotencyKey, correction.idempotencyKey)
+        XCTAssertEqual(renewed.request.message, correction.request.message)
+        let reloaded = try XCTUnwrap(MeetingMinutesExecutionState.load(store: recoveryStore, id: record.id, job: checkpointJob))
+        XCTAssertEqual(reloaded.recoverableDispatches, [renewed])
 
         // A pre-tree deployment may already own a retained single request.
         // Reopening must consume that exact request, not dispatch a new tree.

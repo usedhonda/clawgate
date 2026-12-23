@@ -349,8 +349,16 @@ nothing ran; it also admits one key once, so a late duplicate returns the existi
 execution. Each pass resends at most once, then parks for five minutes. A scan every
 six minutes wakes parked meetings whose parts are all written. An ACKed or
 expired request, an older send whose outcome is unknown, and ledgers without a send time
-stay read-only. A request the Gateway recorded and then interrupted reads back as a
-failure, so the meeting is marked failed and waits for the owner to resume it.
+stay read-only.
+
+A request the Gateway recorded and then stopped working on reads back as the terminal
+error `interrupted` or `execution_admission_interrupted`. The Gateway writes these only
+when that run is over without a result, and the key stays bound to that failure. The
+overview pass therefore stores the failure, then sends the same message under a new
+key: once per pass, at most three times per stage without the owner. After that the
+meeting is marked failed and each explicit resume allows one more. These sends do not
+count as attempts, so the one-time answer correction stays available. Every other
+failure, including `execution_failed`, still ends the pass.
 Indexed part executions are unchanged.
 
 ### Automatic in-person meetings
