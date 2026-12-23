@@ -2510,7 +2510,7 @@ final class PetModel: NSObject, ObservableObject {
                 // unverified model to regenerate this part.
                 releaseSharedSummon(owner)
                 pendingMinutesMeetingID = nil
-                finishMinutes(id: id, state: "failed", error: "指定モデル GPT 6.1 Sol / high での受付を確認できませんでした。完成済みのパートは保持しています。")
+                finishMinutes(id: id, state: "failed", error: "指定モデル \(MinutesExecutionSendParams.model) / \(MinutesExecutionSendParams.thinking) での受付を確認できませんでした。完成済みのパートは保持しています。")
                 drainPendingMinutes()
                 return
             }
@@ -3554,10 +3554,10 @@ final class PetModel: NSObject, ObservableObject {
                                 self.finishMinutes(id: record.id, state: "failed", error: "全体の統合を採用できませんでした。旧議事録と完成済みパートは保持しています")
                                 return
                             case .unavailable:
-                                self.minutesPilotLabels[record.id] = "全体統合の保存済み実行を復旧待ち（再送しません）"
+                                self.minutesPilotLabels[record.id] = "全体統合の復旧待ち（未実行と確認できた場合だけ自動で出し直します）"
                                 return
                             case .recovering:
-                                self.minutesPilotLabels[record.id] = "全体統合の受付・復旧確認待ち（再送しません）"
+                                self.minutesPilotLabels[record.id] = "全体統合の受付を確認中（未実行と確認できた場合だけ自動で出し直します）"
                             case .pending: break
                             }
                             try await Task.sleep(nanoseconds: 5_000_000_000)
@@ -4281,10 +4281,10 @@ final class PetModel: NSObject, ObservableObject {
                             self.finishMinutes(id: id, state: "failed", error: "全体統合を採用できませんでした。旧版と完成済みパートは保持しています")
                             return
                         case .unavailable:
-                            park("全体統合の保存済み結果を確認できません（再送なし・旧版保持）")
+                            park("全体統合の復旧待ち（未実行と確認できた場合だけ自動で出し直します・旧版保持）")
                             return
                         case .recovering:
-                            self.minutesPilotLabels[id] = "全体統合の保存済み要求を確認中（再送しません）"
+                            self.minutesPilotLabels[id] = "全体統合の受付を確認中（未実行と確認できた場合だけ自動で出し直します）"
                         case .pending: break
                         }
                         try await Task.sleep(nanoseconds: 5_000_000_000)
