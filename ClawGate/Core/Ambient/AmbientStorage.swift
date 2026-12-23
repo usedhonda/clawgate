@@ -234,8 +234,10 @@ enum AmbientStorage {
         let fm = FileManager.default
         // D42: read+decode, then re-stat. If the file changed under us (a torn
         // read — the (mod,size,ctime) key no longer describes what we decoded),
-        // retry ONCE against the settled file; if it is STILL changing, fail closed
-        // rather than cache/return a torn snapshot. Each attempt keys the cache by
+        // retry against the settled file; if it is STILL changing after the last
+        // attempt, fail closed rather than cache/return a torn snapshot. One append
+        // can move size, mtime and ctime at slightly different moments, so a single
+        // retry could see two changes and drop the whole session. Each attempt keys the cache by
         // the stat that its bytes actually correspond to. #7: ctime is part of the
         // settle key too, so a same-mtime+same-size CONCURRENT rewrite (its ctime
         // always advances and cannot be backdated) is detected — a (mod,size)-only
@@ -244,7 +246,7 @@ enum AmbientStorage {
         var expectedMod = modificationDate
         var expectedSize = fileSize
         var expectedCtimeBits = ctimeBits
-        for attempt in 0..<2 {
+        for attempt in 0..<5 {
             // Heavy decode, off-lock.
             guard let data = try? Data(contentsOf: URL(fileURLWithPath: rawPath)),
                   let text = String(data: data, encoding: .utf8) else {
@@ -313,7 +315,7 @@ enum AmbientStorage {
             }
             if postMod != expectedMod || postSize != expectedSize
                 || postCtimeBits != expectedCtimeBits || contentChangedWithoutCtime {
-                // Changed under us — retry once against the settled stat (ctime
+                // Changed under us — retry against the settled stat (ctime
                 // catches a same-mtime+same-size concurrent rewrite).
                 expectedMod = postMod
                 expectedSize = postSize

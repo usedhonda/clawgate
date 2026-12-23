@@ -465,7 +465,7 @@ of incompleteness converge to ONE typed fail-closed path.
     content check and the canonical fingerprint falls back to the settled SHA-256,
     so an unknown ctime is never treated as a stable zero-value cache key.
   - **Torn-read safety (D42)**: the canonical decode re-stats after reading; a
-    file that changed under the read is retried once and, if still changing, fails
+    file that changed under the read is retried up to four times and, if still changing, fails
     closed rather than caching a torn snapshot. The settle-check compares
     `(mod, size, ctime)` — ctime is included so a same-mtime+same-size CONCURRENT
     rewrite (A decodes old, B publishes new keeping mtime/size, A resumes) is

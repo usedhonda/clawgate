@@ -25,6 +25,17 @@ final class AmbientStorageConcurrencyTests: XCTestCase {
             .write(to: dir.appendingPathComponent("raw.jsonl"))
     }
 
+    /// Appends like the app does. Rewriting the file would truncate it first, and
+    /// a concurrent read would correctly see an empty session.
+    private func appendToSession(_ id: String, _ segs: [TranscriptSegment], under root: URL) throws {
+        let enc = JSONEncoder()
+        let lines = try segs.map { String(data: try enc.encode($0), encoding: .utf8)! }
+        let handle = try FileHandle(forWritingTo: root.appendingPathComponent("\(id)/transcripts/raw.jsonl"))
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data((lines.joined(separator: "\n") + "\n").utf8))
+    }
+
     private func seg(_ text: String, at capturedAt: Double) -> TranscriptSegment {
         var s = TranscriptSegment(startSeconds: 0, endSeconds: 1, text: text)
         s.capturedAt = capturedAt
@@ -79,19 +90,20 @@ final class AmbientStorageConcurrencyTests: XCTestCase {
         let dayStart = startOfDayJST(day).timeIntervalSince1970
         let before = (1...100).map { seg("s\($0)", at: dayStart + Double($0)) }
         try writeSession("ctx-late", before, under: root)
-        let after = before + (101...150).map { seg("s\($0)", at: dayStart + Double($0)) }
+        let late = (101...150).map { seg("s\($0)", at: dayStart + Double($0)) }
 
         let bad = NSMutableArray()
         let lock = NSLock()
         DispatchQueue.concurrentPerform(iterations: 80) { i in
             if i == 40 {
-                try? self.writeSession("ctx-late", after, under: root)  // late append mid-flight
+                try? self.appendToSession("ctx-late", late, under: root)  // late append mid-flight
             }
             let got = AmbientStorage.segments(forDay: startOfDayJST(day), timeZone: self.jst, sessionsRoot: root)
             if got.count != 100 && got.count != 150 {
                 lock.lock(); bad.add(got.count); lock.unlock()
             }
         }
+        XCTAssertEqual(AmbientStorage.segments(forDay: startOfDayJST(day), timeZone: jst, sessionsRoot: root).count, 150)
         XCTAssertEqual(bad.count, 0, "a read during a late write returned a partial count: \(bad)")
     }
 }
