@@ -913,6 +913,14 @@ actor OpenClawWSClient {
                 )
                 return [.message(msg)]
             }
+            // A minutes part sent while the previous turn is still settling is
+            // queued by the Gateway, and that run's final carries no message:
+            // the answer was only streamed. Without this the finished part is
+            // thrown away after the full reply timeout. Other sessions keep
+            // ignoring an empty final, which there also means a silent reply.
+            if owner.sessionKey?.hasSuffix(":minutes") == true {
+                return [.messageComplete(messageId: owner)]
+            }
             return []
 
         case "assistant.message":

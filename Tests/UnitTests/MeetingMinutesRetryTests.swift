@@ -98,6 +98,51 @@ final class MeetingMinutesRetryTests: XCTestCase {
         XCTAssertEqual(reason, "fence")
     }
 
+    private func chatFinal(runId: String, sessionKey: String) throws -> [OpenClawEvent] {
+        let payload = try JSONDecoder().decode(IncomingPayload.self, from: Data("""
+        {"runId":"\(runId)","sessionKey":"\(sessionKey)","seq":9,"state":"final"}
+        """.utf8))
+        return OpenClawWSClient.routeIncomingEvent(name: "chat", payload: payload)
+    }
+
+    /// 2026-12-23: a part sent while the previous turn was still settling was
+    /// queued by the Gateway. It was written and streamed in full, but its
+    /// final carried no message, so every second part timed out after 600s.
+    func testAQueuedRunsEmptyFinalCompletesThePartFromItsStream() throws {
+        let record = meeting()
+        model.requestMinutes(for: record)
+        waitForMinutesPreparation(of: model)
+        model.acknowledgeSharedSummonForTesting(runId: "run-queued")
+        let owner = OpenClawEventOwnerIdentity(messageId: "run-queued", runId: "run-queued",
+                                               sessionKey: "agent:main:minutes")
+        let reply = """
+        {"outcome":"answer","minutes":{"title":"retry","summary":"話し合った。",
+         "topics":[{"heading":"議題","points":["詳しく話し合った"]}],
+         "decisions":[],"actionItems":[],"openQuestions":[],
+         "evidence":[{"claim":"話し合った。","segmentIds":["seg-1"],"materialIds":[]},
+                     {"claim":"詳しく話し合った","segmentIds":["seg-1"],"materialIds":[]}]},
+         "contextDecision":{"policyVersion":"\(MeetingMinutesPrompt.policyVersion)"}}
+        """
+        let middle = reply.index(reply.startIndex, offsetBy: reply.count / 2)
+        model.handleEvent(.delta(messageId: owner, text: String(reply[..<middle])))
+        model.handleEvent(.delta(messageId: owner, text: String(reply[middle...])))
+
+        // Another run's empty final must not cut ours short.
+        try chatFinal(runId: "run-other", sessionKey: "agent:main:minutes").forEach(model.handleEvent)
+        XCTAssertEqual(MeetingMinutesJob.load(store: store, id: record.id)?.completed.count, 0)
+        XCTAssertEqual(model.pendingMinutesMeetingIDForTesting, record.id)
+
+        try chatFinal(runId: "run-queued", sessionKey: "agent:main:minutes").forEach(model.handleEvent)
+        drainMain()
+        XCTAssertEqual(MeetingMinutesJob.load(store: store, id: record.id)?.completed.count, 1)
+        XCTAssertNil(store.load(id: record.id)?.minutesError)
+    }
+
+    func testAnEmptyFinalOutsideMinutesIsStillIgnored() throws {
+        XCTAssertTrue(try chatFinal(runId: "run-1", sessionKey: "agent:main:main").isEmpty)
+        XCTAssertTrue(try chatFinal(runId: "run-1", sessionKey: "agent:main:minutes:active-memory:1").isEmpty)
+    }
+
     func testFailedPartRetriesLaterAndKeepsWrittenParts() throws {
         let record = meeting()
         model.requestMinutes(for: record)
