@@ -98,6 +98,68 @@ final class MeetingCandidateSourceTests: XCTestCase {
         XCTAssertEqual(found.first?.proposedEnd?.timeIntervalSince1970, 1_260)
     }
 
+    private func boundary(_ lines: [(Double, String)], stream: String = "mic", extra: [TranscriptSegment] = [],
+                          records: [MeetingRecord] = []) -> MeetingBoundaryProposal {
+        let rough = lines.map { at, text -> TranscriptSegment in
+            var segment = speech(text, at: at); segment.stream = stream; return segment
+        } + extra
+        return MeetingBoundaryProposal.infer(eventStart: 600, eventEnd: 2_400, rough: rough,
+            chunks: [MeetingAudioArchive.Chunk(id: "mic", source: "mic", startedAt: 590, endedAt: 6_000, fileName: "mic.m4a")],
+            records: records)
+    }
+
+    func testBoundaryEndsWhereTheConversationStoppedNotWhereRecordingDid() {
+        let talk = stride(from: 610.0, through: 2_700, by: 10).map { ($0, "議題について詳しく話しています") }
+        let stray = stride(from: 2_950.0, through: 5_000, by: 240).map { ($0, "片付けの物音です") }
+        // Music from this Mac runs through the silence; it is not conversation.
+        let music = stride(from: 2_700.0, through: 3_600, by: 5).map { at -> TranscriptSegment in
+            var segment = speech("歌詞が流れ続けています", at: at); segment.stream = "system"; return segment
+        }
+        let proposal = boundary(talk + stray, extra: music)
+        XCTAssertEqual(proposal.start, 595)
+        XCTAssertEqual(proposal.end, 2_730)
+        XCTAssertTrue(proposal.evidence.contains("会話が止まった時点"))
+    }
+
+    func testBoundaryKeepsConversationThatResumesAfterALongPause() {
+        let before = stride(from: 610.0, through: 2_000, by: 10).map { ($0, "議題について詳しく話しています") }
+        let after = stride(from: 2_360.0, through: 2_900, by: 15).map { ($0, "続きを確認しています") }
+        XCTAssertEqual(boundary(before + after).end, 2_915 - 15 + 30)
+        XCTAssertFalse(boundary(before + after).evidence.contains("会話が止まった時点"))
+    }
+
+    func testBoundaryNeverEndsBeforeTheObservedCall() {
+        let talk = stride(from: 610.0, through: 1_500, by: 10).map { ($0, "議題について詳しく話しています") }
+        let call = MeetingRecord(id: "mtg-call", source: "meet", startedAt: 602, endedAt: 2_300, timeZone: "UTC",
+                                 title: nil, conferenceCode: nil, participants: [], minutesState: "none", minutesError: nil)
+        let proposal = boundary(talk + [(1_900, "短い相づちです"), (2_200, "短い相づちです")], records: [call])
+        XCTAssertEqual(proposal.end, 2_300)
+    }
+
+    func testOnlyTheOwnersOwnOverlapsMakeACandidateAmbiguous() throws {
+        func shared(_ id: String, calendar: String, attendees: [[String: String]] = []) throws -> MeetingCandidateSource.Event {
+            var value = try JSONDecoder().decode(MeetingCandidateSource.Event.self, from: JSONSerialization.data(withJSONObject: [
+                "id": id, "summary": "Meeting", "attendees": attendees,
+                "start": ["dateTime": "1970-01-01T00:10:00Z"], "end": ["dateTime": "1970-01-01T00:20:00Z"]] as [String: Any]))
+            value.calendarID = calendar; value.calendarAccount = "owner@example.com"
+            return value
+        }
+        func statuses(_ events: [MeetingCandidateSource.Event]) -> [String: String] {
+            Dictionary(uniqueKeysWithValues: MeetingCandidateSource.makeCandidates(events: events,
+                chunks: [MeetingAudioArchive.Chunk(id: "mic", source: "mic", startedAt: 590, endedAt: 1_300, fileName: "mic.m4a")],
+                rough: [speech("それでは始めます", at: 610), speech("議題を続けます", at: 900), speech("これで終わります", at: 1_190)],
+                from: from, to: to).map { ($0.calendarEventID, $0.matchStatus) })
+        }
+        let mine = try shared("mine", calendar: "owner@example.com")
+        let colleague = try shared("colleague", calendar: "colleague@example.com")
+        XCTAssertEqual(statuses([mine, colleague]), ["mine": "suggested", "colleague": "ambiguous"])
+        let invited = try shared("invited", calendar: "colleague@example.com", attendees: [["email": "Owner@example.com"]])
+        XCTAssertEqual(statuses([mine, invited]), ["mine": "ambiguous", "invited": "ambiguous"])
+        let declined = try shared("declined", calendar: "owner@example.com",
+                                  attendees: [["email": "owner@example.com", "responseStatus": "declined"]])
+        XCTAssertEqual(statuses([mine, declined])["mine"], "suggested")
+    }
+
     func testAllDayEventsAreNotMistakenForMeetingsWhenMicAudioOverlaps() {
         let chunks = [MeetingAudioArchive.Chunk(id: "mic", source: "mic", startedAt: 86_410,
                                                  endedAt: 86_420, fileName: "mic.m4a")]

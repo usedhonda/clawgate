@@ -270,10 +270,15 @@ range; missing coverage is never labeled silence.
 Calendar time is an anchor, not an audio cut. The app groups retained rough
 utterances around the event, notes opening/closing phrases and observed-name
 matches to invitees, uses a matching Meet lifecycle when available,
-and proposes a conversation range with its evidence. It displays scheduled
+and proposes a conversation range with its evidence. Recording usually outlasts
+the conversation, so the proposed end is where talking stopped: the first
+microphone pause of 150 seconds or more after which no five-minute stretch gets
+back to a quarter of the earlier pace. Sound played on the Mac does not extend
+it, and an observed Meet call is never cut short. It displays scheduled
 and proposed ranges separately. Continuous archived audio alone is not proof
 of a conversation. Overlapping events are marked ambiguous until the owner
-selects one. The owner may edit the range or clear its calendar association.
+selects one; for an event the account owner holds or is invited to, only their
+other events count, not those of colleagues or rooms on shared calendars. The owner may edit the range or clear its calendar association.
 The selected event ID and original scheduled range are stored with the meeting;
 a matching existing Meet record is reused instead of duplicating it.
 

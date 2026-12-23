@@ -163,6 +163,7 @@ struct MeetingCandidateSource {
                 rough: rough, chunks: chunks, records: records)
             let competing = events.contains { other in
                 guard other.id != event.id || other.calendarID != event.calendarID,
+                      involvesAccount(other) || !involvesAccount(event),
                       let otherStart = endpointDate(other.start),
                       let otherEnd = endpointDate(other.end) else { return false }
                 return otherStart < end && otherEnd > start &&
@@ -202,6 +203,16 @@ struct MeetingCandidateSource {
                                     attachmentURLs: (event.attachments ?? []).compactMap(\.fileUrl),
                                     conferenceCode: event.hangoutLink.flatMap(Self.conferenceCode), calendarURL: event.htmlLink)
         }.sorted { $0.start > $1.start }
+    }
+
+    /// Shared calendars list colleagues' and rooms' events too. Those cannot
+    /// make it unclear which of the account owner's own meetings was recorded.
+    private static func involvesAccount(_ event: Event) -> Bool {
+        guard let account = event.calendarAccount?.lowercased(), !account.isEmpty else { return true }
+        if let own = event.attendees?.first(where: { $0.email?.lowercased() == account }) {
+            return own.responseStatus != "declined"
+        }
+        return event.calendarID?.lowercased() == account
     }
 
     private static func conferenceCode(_ link: String) -> String? {

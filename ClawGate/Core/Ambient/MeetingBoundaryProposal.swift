@@ -64,7 +64,8 @@ struct MeetingBoundaryProposal {
         }
         let record = matches.first
         let proposedStart = min(first - 15, record?.startedAt ?? first)
-        let proposedEnd = max(last + 30, record?.endedAt ?? last)
+        let stop = conversationStop(chosen, notBefore: eventStart)
+        let proposedEnd = max((stop ?? last) + 30, record?.endedAt ?? 0)
         // If the archive is incomplete, the proposal remains visible, but
         // the UI must not describe a missing interval as silence.
         let mic = chunks.filter { $0.source == "mic" && $0.startedAt < proposedEnd && $0.endedAt > proposedStart }
@@ -88,6 +89,7 @@ struct MeetingBoundaryProposal {
             evidence += "・終了の挨拶あり"
         }
         if record != nil { evidence += "・Meetの開始終了を参照" }
+        else if stop != nil { evidence += "・会話が止まった時点で終了と判断" }
         if gap {
             let formatter = DateFormatter()
             formatter.dateFormat = "HH:mm"
@@ -103,6 +105,32 @@ struct MeetingBoundaryProposal {
         return .init(start: proposedStart, end: proposedEnd, evidence: evidence,
                      ambiguous: competingSpeech || gap, record: record,
                      matchingRecordIDs: matches.map(\.id))
+    }
+
+    /// Recording usually keeps running after people leave, and stray words keep
+    /// the group alive. The conversation stopped at the first long pause after
+    /// which no five-minute stretch gets back to a quarter of its earlier pace.
+    /// Only the microphone counts: music or video played on this Mac is not
+    /// evidence that people are still talking.
+    static func conversationStop(_ speech: [(Double, TranscriptSegment)], notBefore: Double) -> Double? {
+        let pause = 150.0, window = 300.0, quarter = 0.25
+        let mic = speech.filter { $0.1.stream != "system" }.map { (at: $0.0, count: Double($0.1.text.count)) }
+        guard let first = mic.first?.at else { return nil }
+        var spoken = 0.0
+        for index in mic.indices.dropLast() {
+            spoken += mic[index].count
+            let at = mic[index].at
+            guard at >= notBefore, mic[index + 1].at - at >= pause else { continue }
+            let pace = spoken / max(window, at - first)
+            let after = mic[(index + 1)...]
+            let resumed = after.indices.contains { begin in
+                let limit = after[begin].at + window
+                let count = after[begin...].prefix { $0.at < limit }.reduce(0) { $0 + $1.count }
+                return count / window >= pace * quarter
+            }
+            if !resumed { return at }
+        }
+        return nil
     }
 
     private static func internalGaps(mic: [MeetingAudioArchive.Chunk], start: Double,
