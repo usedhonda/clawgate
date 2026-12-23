@@ -3554,10 +3554,10 @@ final class PetModel: NSObject, ObservableObject {
                                 self.finishMinutes(id: record.id, state: "failed", error: "全体の統合を採用できませんでした。旧議事録と完成済みパートは保持しています")
                                 return
                             case .unavailable:
-                                self.minutesPilotLabels[record.id] = "全体統合の復旧待ち（未実行と確認できた場合だけ自動で出し直します）"
+                                self.minutesPilotLabels[record.id] = "全体統合の復旧待ち（結果が出ていないと確認できれば自動で出し直します）"
                                 return
                             case .recovering:
-                                self.minutesPilotLabels[record.id] = "全体統合の受付を確認中（未実行と確認できた場合だけ自動で出し直します）"
+                                self.minutesPilotLabels[record.id] = "全体統合の受付を確認中（結果が出ていないと確認できれば自動で出し直します）"
                             case .pending: break
                             }
                             try await Task.sleep(nanoseconds: 5_000_000_000)
@@ -4281,10 +4281,10 @@ final class PetModel: NSObject, ObservableObject {
                             self.finishMinutes(id: id, state: "failed", error: "全体統合を採用できませんでした。旧版と完成済みパートは保持しています")
                             return
                         case .unavailable:
-                            park("全体統合の復旧待ち（未実行と確認できた場合だけ自動で出し直します・旧版保持）")
+                            park("全体統合の復旧待ち（結果が出ていないと確認できれば自動で出し直します・旧版保持）")
                             return
                         case .recovering:
-                            self.minutesPilotLabels[id] = "全体統合の受付を確認中（未実行と確認できた場合だけ自動で出し直します）"
+                            self.minutesPilotLabels[id] = "全体統合の受付を確認中（結果が出ていないと確認できれば自動で出し直します）"
                         case .pending: break
                         }
                         try await Task.sleep(nanoseconds: 5_000_000_000)
