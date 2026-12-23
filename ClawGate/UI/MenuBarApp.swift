@@ -54,6 +54,8 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     private static let collapsedWidth: CGFloat = 14
     private var activationObserver: NSObjectProtocol?
     private var petVisibilityObserver: AnyCancellable?
+    private var meetingAutoCreator: MeetingAutoCreator?
+    private var meetingAutoCreatorObserver: AnyCancellable?
     private var didTeardown = false
     /// Held for the process's life: a cancelled/deallocated signal source stops
     /// delivering. See `installTerminationSignalHandler`.
@@ -267,6 +269,23 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
             }
         }
         petModel.onOpenMinutesWindow = { [weak self] in self?.meetingOpenMinutes() }
+        let autoCreator = MeetingAutoCreator(
+            isRecordingMeeting: { [weak ambient] in ambient?.openMeeting() != nil },
+            create: { [weak self] plan, completion in
+                guard let self else { return completion(false) }
+                self.petModel.createArchivedMeeting(start: plan.start, end: plan.end, title: plan.candidate.title,
+                                                    candidate: plan.candidate) { [weak self] result in
+                    guard case .success(let record) = result else { return completion(false) }
+                    self?.petModel.requestMinutes(for: record, markUserRequested: false)
+                    completion(true)
+                }
+            })
+        meetingAutoCreator = autoCreator
+        // A refresh republishes the list once per event while it attaches
+        // Google material; wait for it to settle so those records exist first.
+        meetingAutoCreatorObserver = petModel.$meetingCandidates
+            .debounce(for: .seconds(15), scheduler: DispatchQueue.main)
+            .sink { autoCreator.consider($0) }
         ambient.onMinutesRequested = { [weak self] record, resume in
             DispatchQueue.main.async {
                 if resume { self?.petModel.resumeMinutes(for: record) }

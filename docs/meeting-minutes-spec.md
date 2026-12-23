@@ -334,7 +334,25 @@ Calendar candidates and stored records join only by an exact event instance
 (calendar ID, event ID, and scheduled start) or a unique conference-code
 overlap. Rough audio overlap or a shared event ID alone is not an association.
 Selecting an unassociated candidate opens its allowlisted calendar URL; creating
-a local meeting is a separate explicit action.
+a local meeting from it is a separate explicit action, or automatic as below.
+
+### Automatic in-person meetings
+
+Meetings held in a room have no Meet record, so `MeetingAutoCreator` creates them
+from retained audio and requests minutes. All of these must hold:
+
+- the event is the account owner's own (not a colleague's shared-calendar event)
+  and is the only plausible match (`suggested`; `ambiguous` stays manual);
+- no Meet, calendar or manual record already covers it;
+- the scheduled end and the proposed end are both at least ten minutes past;
+- the microphone alone carries ten minutes or more at 60 characters per minute or
+  more. Audio played on this Mac never counts;
+- for an event without a confirmed second attendee, both the owner's and another
+  person's voice were labelled at least five times each.
+
+When talk runs from one own event straight into the next one with other
+attendees, the later event's start is the cut. An event is attempted at most twice
+and never again after success, so a meeting the owner removes stays removed.
 
 ### Meeting workspace material
 

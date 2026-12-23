@@ -22,13 +22,17 @@ struct MeetingCandidate: Identifiable, Equatable, Codable {
     let attachmentURLs: [String]
     let conferenceCode: String?
     let calendarURL: String?
+    /// The account owner takes part, as opposed to a colleague's event on a
+    /// shared calendar. Nil in caches written before this was recorded.
+    let isOwnEvent: Bool?
 
     init(id: String, calendarID: String?, calendarEventID: String, title: String, start: Date,
          end: Date, microphoneSeconds: Int, roughCharacters: Int, proposedStart: Date?,
          proposedEnd: Date?, boundaryEvidence: String, matchStatus: String,
          matchedMeetingID: String?, matchingMeetingIDs: [String], attendeeNames: [String] = [],
          humanAttendeeCount: Int? = nil, calendarAccount: String? = nil,
-         attachmentURLs: [String] = [], conferenceCode: String? = nil, calendarURL: String? = nil) {
+         attachmentURLs: [String] = [], conferenceCode: String? = nil, calendarURL: String? = nil,
+         isOwnEvent: Bool? = nil) {
         self.id = id; self.calendarID = calendarID; self.calendarEventID = calendarEventID
         self.title = title; self.start = start; self.end = end
         self.microphoneSeconds = microphoneSeconds; self.roughCharacters = roughCharacters
@@ -39,6 +43,7 @@ struct MeetingCandidate: Identifiable, Equatable, Codable {
         self.calendarAccount = calendarAccount; self.attachmentURLs = attachmentURLs
         self.conferenceCode = conferenceCode
         self.calendarURL = calendarURL
+        self.isOwnEvent = isOwnEvent
     }
 }
 
@@ -201,7 +206,8 @@ struct MeetingCandidateSource {
                                     humanAttendeeCount: Self.humanAttendeeCount(event),
                                     calendarAccount: event.calendarAccount,
                                     attachmentURLs: (event.attachments ?? []).compactMap(\.fileUrl),
-                                    conferenceCode: event.hangoutLink.flatMap(Self.conferenceCode), calendarURL: event.htmlLink)
+                                    conferenceCode: event.hangoutLink.flatMap(Self.conferenceCode), calendarURL: event.htmlLink,
+                                    isOwnEvent: event.calendarAccount?.isEmpty == false && involvesAccount(event))
         }.sorted { $0.start > $1.start }
     }
 
