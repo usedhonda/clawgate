@@ -304,6 +304,80 @@ final class AudioHubRuntimeTests: XCTestCase {
         XCTAssertNil(runtime.lastFailure)
     }
 
+    /// Two recordings of one meeting; only "sent" is delivered. Its records go
+    /// once, and only once, the meeting's audio is proven to have expired.
+    func testDeliveredRecordingLeavesTheJournalOnlyAfterItsAudioExpired() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let files = FileManager.default
+        let meetings = fixture.root.appendingPathComponent("meetings")
+        let audio = meetings.appendingPathComponent("m/audio"), indexFile = audio.appendingPathComponent("index.json")
+        try files.createDirectory(at: audio, withIntermediateDirectories: true)
+        let rows = try ["sent", "waiting"].map { name -> MeetingAudioArchive.Chunk in
+            try Data(name.utf8).write(to: audio.appendingPathComponent("\(name).m4a"))
+            return .init(id: name, source: "mic", startedAt: 10, endedAt: 11, fileName: "\(name).m4a")
+        }
+        let index = try JSONEncoder().encode(rows)
+        var runtime = try fixture.open()
+        try runtime.registerSelectedCommit(meetingID: "m", indexData: index)
+        try index.write(to: indexFile, options: .atomic)
+        try runtime.recover()
+        let sent = try XCTUnwrap(runtime.pendingRecords().first { $0.sourceRecordRef.hasSuffix(":sent") })
+        let boundary = Date(timeIntervalSince1970: 11 + MeetingStore.audioRetentionSeconds)
+        let expired = boundary.addingTimeInterval(1)
+
+        func openStores() throws -> (AudioHubOutbox, AudioHubControlStore) {
+            let outbox = try AudioHubOutbox(directory: fixture.root.appendingPathComponent("runtime/outbox"),
+                                            maxMetadataBytes: AudioHubActivationManifest.approvedMetadataBytes)
+            return (outbox, try AudioHubControlStore(directory: fixture.root.appendingPathComponent("runtime/control"),
+                sourceUUID: outbox.sourceUUID, maxControlBytes: 1_000_000))
+        }
+        func registeredRows(at now: Date) throws -> [String] {
+            runtime = try fixture.open()
+            try runtime.recover(now: now)
+            return try openStores().1.selectedRegistrations().flatMap { $0.assets.map(\.row.id) }.sorted()
+        }
+
+        // The receipt is saved, but the crash came before it left the queue.
+        let (_, control) = try openStores()
+        _ = try control.updateUpload(externalID: sent.externalID, expected: control.startUpload(record: sent, pipeline: "p"),
+            uploadID: "33333333-3333-3333-3333-333333333333", offset: 4, finalized: true,
+            binding: .init(eventID: "22222222-2222-2222-2222-222222222222",
+                           jobID: "44444444-4444-4444-4444-444444444444", pipelineVersion: "p"))
+        try files.moveItem(at: audio, to: fixture.root.appendingPathComponent("aside"))
+        XCTAssertEqual(try registeredRows(at: expired), ["sent", "waiting"])
+        try openStores().0.acknowledge(externalID: sent.externalID, expectedEnvelope: sent.envelope, receipt: Data("{}".utf8))
+        // Audio gone too early to have expired.
+        XCTAssertEqual(try registeredRows(at: boundary), ["sent", "waiting"])
+        // The whole meetings folder is missing.
+        try files.moveItem(at: meetings, to: fixture.root.appendingPathComponent("elsewhere"))
+        XCTAssertEqual(try registeredRows(at: expired), ["sent", "waiting"])
+        try files.moveItem(at: fixture.root.appendingPathComponent("elsewhere"), to: meetings)
+        // The index is there, readable or not.
+        try files.createDirectory(at: audio, withIntermediateDirectories: true)
+        try files.createSymbolicLink(at: indexFile, withDestinationURL: fixture.root.appendingPathComponent("nowhere"))
+        XCTAssertEqual(try registeredRows(at: expired), ["sent", "waiting"])
+        try files.removeItem(at: audio)
+        try files.moveItem(at: fixture.root.appendingPathComponent("aside"), to: audio)
+        XCTAssertEqual(try registeredRows(at: expired), ["sent", "waiting"])
+
+        try files.removeItem(at: audio)
+        let journal = fixture.root.appendingPathComponent("runtime/control/control.json")
+        let before = try Data(contentsOf: journal).count
+        XCTAssertEqual(try registeredRows(at: expired), ["waiting"])
+        XCTAssertLessThan(try Data(contentsOf: journal).count, before)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: journal)) as? [String: Any])
+        XCTAssertEqual((object["uploads"] as? [String: Any])?.count, 0)
+        XCTAssertNotNil((object["scans"] as? [String: Any])?["listed"])
+        XCTAssertEqual(try openStores().1.checkpoints().map(\.sourceRecordRef), ["clawgate:meeting:m:audio:waiting"])
+        XCTAssertEqual(try runtime.pendingRecords().map(\.sourceRecordRef), ["clawgate:meeting:m:audio:waiting"])
+
+        // Registering the same meeting again cannot bring the recording back.
+        XCTAssertThrowsError(try runtime.registerSelectedCommit(meetingID: "m", indexData: index))
+        XCTAssertEqual(try registeredRows(at: expired), ["waiting"])
+        XCTAssertEqual(try runtime.pendingCount(), 1)
+    }
+
     func testFullJournalIsReportedApartFromOtherRegistrationFailures() throws {
         let error = AudioHubControlStore.Failure.capacityExceeded
         XCTAssertEqual(AudioHubRuntime.reasonCode(error), "control_capacity_exceeded")

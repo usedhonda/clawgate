@@ -176,6 +176,55 @@ final class AudioHubSourceRegistrationTests: XCTestCase {
         XCTAssertEqual(try control.checkpoints().count, 2)
     }
 
+    /// Without proof of delivery a record is the only trace of a missing
+    /// recording: here one admission without a receipt and one gap.
+    func testRemovalTakesMirroredRecordingsButNotUnprovenOnesOrGaps() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let controlURL = root.appendingPathComponent("control"), file = controlURL.appendingPathComponent("control.json")
+        try FileManager.default.createDirectory(at: controlURL, withIntermediateDirectories: true)
+        try legacyJournal(count: 4, admitted: 1, gapAt: 3).data.write(to: file)
+        XCTAssertEqual(chmod(file.path, 0o600), 0)
+        let outbox = try AudioHubOutbox(directory: root.appendingPathComponent("outbox"), maxMetadataBytes: 64_000, sourceUUID: source)
+        var control = try AudioHubControlStore(directory: controlURL, sourceUUID: source, maxControlBytes: 64_000)
+        let failure = AudioHubControlStore.SelectedRegistrationFailure(meetingID: "m1",
+            indexSHA256: String(repeating: "a", count: 64), rowSHA256: String(repeating: "b", count: 64),
+            reason: "source_original_missing", knownOriginal: nil)
+        try control.recordSelectedRegistrationFailure(failure)
+        XCTAssertEqual(try control.removeDelivered(endedBefore: 3, outbox: outbox) { _ in false }, 0)
+        XCTAssertEqual(try control.removeDelivered(endedBefore: 3, outbox: outbox) { $0 == "m1" }, 2)
+        XCTAssertEqual(try control.removeDelivered(endedBefore: 3, outbox: outbox) { _ in true }, 0)
+        control = try AudioHubControlStore(directory: controlURL, sourceUUID: source, maxControlBytes: 64_000)
+        XCTAssertEqual(Set(try control.selectedRegistrations().flatMap { $0.assets.map(\.row.id) }), ["row-0", "row-3"])
+        XCTAssertEqual(try control.checkpoints().map(\.sourceRecordRef), ["clawgate:meeting:m1:audio:row-0"])
+        XCTAssertEqual(try control.selectedGapReasons().count, 1)
+        XCTAssertEqual(try control.selectedRegistrationFailures(), [failure])
+    }
+
+    func testRemovalKeepsClockExclusionsAndACheckpointAnotherRegistrationNeeds() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let controlURL = root.appendingPathComponent("control"), file = controlURL.appendingPathComponent("control.json")
+        try FileManager.default.createDirectory(at: controlURL, withIntermediateDirectories: true)
+        // row-0 is registered under two indexes; the newer one has a gap.
+        try legacyJournal(count: 2, admitted: 0, gapAt: 0, repeatedUnderOlderIndex: 0).data.write(to: file)
+        XCTAssertEqual(chmod(file.path, 0o600), 0)
+        let outbox = try AudioHubOutbox(directory: root.appendingPathComponent("outbox"), maxMetadataBytes: 64_000, sourceUUID: source)
+        let control = try AudioHubControlStore(directory: controlURL, sourceUUID: source, maxControlBytes: 64_000)
+        let original = try AudioHubOutbox.OriginalReference(sourceRelativePath: "meetings/m1/audio/undated.m4a",
+                                                              sha256: String(repeating: "c", count: 64), byteLength: 1)
+        let undated = try registration(id: "undated", bytes: Data(), original: original)
+        try control.registerSelected(undated)
+        _ = try control.excludeOriginal(sourceRecordRef: AudioHubSelectedMeetingAdmission.sourceRef(meetingID: "m1", rowID: "undated"),
+            revision: AudioHubSelectedMeetingAdmission.revision(for: undated.assets[0].asset))
+        XCTAssertEqual(try control.removeDelivered(endedBefore: 3, outbox: outbox) { _ in true }, 2)
+        let checkpoints = try control.checkpoints()
+        XCTAssertEqual(Set(checkpoints.map(\.reason)), [AudioHubControlStore.coveredByMirror, "source_clock_unknown"])
+        let kept = try control.selectedRegistrations()
+        XCTAssertEqual(kept.count, 2)
+        XCTAssertTrue(kept.allSatisfy { AudioHubSelectedMeetingAdmission.isAdmitted(meetingID: "m1", asset: $0.assets[0].asset, checkpoints: checkpoints) })
+    }
+
     func testLegacyJournalWithAlteredRegistrationIsRefusedUnchanged() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -260,9 +260,11 @@ struct MeetingStore {
         }
     }
 
+    static let audioRetentionSeconds: TimeInterval = 30 * 24 * 3600
+
     /// The transcript and minutes remain; only pinned meeting audio expires.
     func pruneArchivedAudio(now: Date = Date()) {
-        let cutoff = now.addingTimeInterval(-30 * 24 * 3600)
+        let cutoff = now.addingTimeInterval(-Self.audioRetentionSeconds)
         for record in all() {
             let audio = directory(for: record.id).appendingPathComponent("audio", isDirectory: true)
             let index = audio.appendingPathComponent("index.json")

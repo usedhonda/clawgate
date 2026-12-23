@@ -188,7 +188,7 @@ final class AudioHubRuntime {
 
     /// Recover only the listed scanner checkpoints and selected index rows.
     /// This is admission/recovery, not delivery or activation of networking.
-    func recover() throws {
+    func recover(now: Date = Date()) throws {
         lock.lock(); defer { lock.unlock() }
         do {
             // A baseline that fails verification stays unadmitted and its error is
@@ -237,6 +237,11 @@ final class AudioHubRuntime {
                     if selectedFailure == nil { selectedFailure = error }
                 }
             }
+            do {
+                try control.removeDelivered(
+                    endedBefore: now.addingTimeInterval(-MeetingStore.audioRetentionSeconds).timeIntervalSince1970,
+                    outbox: outbox, audioIsGone: audioIsGone)
+            } catch { if selectedFailure == nil { selectedFailure = error } }
             if let sourceFailure { throw sourceFailure }
             if let selectedFailure { throw selectedFailure }
             recordFailure(nil)
@@ -246,6 +251,16 @@ final class AudioHubRuntime {
             recordRecover(error)
             throw error
         }
+    }
+
+    /// Only a proven absence counts. An index that cannot be read, or a missing
+    /// meetings folder, says nothing about whether the audio expired.
+    private func audioIsGone(meetingID: String) -> Bool {
+        let meetings = meetingsRoot.appendingPathComponent("meetings").path
+        let index = "\(meetings)/\(meetingID)/audio/index.json"
+        var info = stat()
+        guard lstat(meetings, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else { return false }
+        return lstat(index, &info) != 0 && errno == ENOENT
     }
 
     private func makeScanner(_ id: String, initial: AudioHubRawTranscriptReader.Checkpoint,

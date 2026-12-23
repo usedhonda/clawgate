@@ -66,7 +66,8 @@ fails, no admission checkpoint is written. If the queue succeeds but control
 persistence fails, the pending bytes survive and control mutation is refused
 until reopen. Replay then reuses the same native ID and envelope. A failed gap
 write cannot advance a checkpoint or be reported as an ACK. There is no implicit
-control-record eviction, receipt success, or source-file scan advancement.
+receipt success or source-file scan advancement, and no control record is
+evicted except as described under "Removing delivered recordings".
 
 The journal format is version 2. Version 1 stored the whole meeting index in
 every selected registration, one per recording, so its size grew with the
@@ -79,8 +80,8 @@ historical mirror has delivered those recordings under its own IDs, and the Hub
 would date and transcribe a late native copy as a new recording. One with a gap
 observation stays waiting. An app from before version 2 refuses the new file.
 
-Records of delivered recordings are still kept for good, about 2 KB each, so
-the budget holds roughly 8,000 recordings. Removing them needs its own decision.
+Records of delivered recordings go once the meeting's audio has expired; see
+"Removing delivered recordings" below.
 
 `AudioHubMetadataTransport` sends one persisted `clawgate.audio-transcript.v1`
 record only when explicitly called. It checks the source UUID, source/revision
@@ -91,6 +92,24 @@ The request limit is 20 MiB, response streaming stops above 64 KiB, and request
 and resource timeouts are 30 seconds. Only a 200/201 response with the matching
 metadata receipt returns an acknowledgement. Transport never dequeues by itself,
 logs content/credentials, or falls back to Gateway. The explicit-manifest runtime below is its sole background caller.
+
+## Removing delivered recordings
+
+A recording costs about 2 KB in the journal, so the budget holds roughly 8,000
+of them. Its records stop it from being sent again under a new identity, which
+is possible only while a copy of the audio is left. `recover()` therefore drops
+the registration, checkpoint and upload of a recording, in one write, when
+
+- it was delivered: its upload has a saved receipt binding and nothing is left
+  in the queue, or it is closed as `covered_by_mirror`;
+- no gap was observed for its registration;
+- it ended longer ago than meeting audio is kept (thirty days); and
+- the meeting's `audio/index.json` does not exist, while the meetings folder
+  does. An unreadable index or a missing meetings folder removes nothing.
+
+Everything that shows missing coverage stays: undelivered recordings, gaps,
+`source_clock_unknown` exclusions and registration failures. Session cursors
+stay as well. The Hub's copy and the local files are never touched.
 
 ## Receipt boundary
 

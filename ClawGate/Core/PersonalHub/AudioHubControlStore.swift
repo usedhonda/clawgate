@@ -297,6 +297,63 @@ final class AudioHubControlStore {
         return (state.selectedRegistrationFailures ?? [:]).sorted { $0.key < $1.key }.map(\.value)
     }
 
+    /// Drop the registration, checkpoint and upload of each delivered recording
+    /// that ended before `cutoff` and whose meeting audio is gone. Until then
+    /// they stop the recording from being sent again under a new identity;
+    /// afterwards no copy is left to send, and keeping them fills the journal.
+    ///
+    /// Delivered means a saved receipt binding with nothing left in the queue,
+    /// or covered by the mirror. Gaps, exclusions and undelivered recordings are
+    /// the only trace of missing coverage, so they stay.
+    @discardableResult
+    func removeDelivered(endedBefore cutoff: Double, outbox: AudioHubOutbox,
+                         audioIsGone: (String) -> Bool) throws -> Int {
+        lock.lock(); defer { lock.unlock() }
+        guard !storageFailed else { throw Failure.storageFailed }
+        guard outbox.sourceUUID == state.sourceUUID else { throw Failure.wrongSource }
+        let registrations = state.selectedRegistrations ?? [:]
+        var gone: [String: Bool] = [:]
+        let expired = registrations.filter { key, registration in
+            guard state.selectedGapReasons?[key] == nil,
+                  registration.assets.allSatisfy({ $0.row.endedAt < cutoff }) else { return false }
+            let known = gone[registration.meetingID] ?? audioIsGone(registration.meetingID)
+            gone[registration.meetingID] = known
+            return known
+        }
+        guard !expired.isEmpty else { return 0 }
+
+        func externalID(_ checkpoint: Checkpoint) -> String {
+            AudioHubOutbox.externalID(sourceUUID: state.sourceUUID, sourceRecordRef: checkpoint.sourceRecordRef,
+                                      revision: checkpoint.revisionRef)
+        }
+        func externalIDs(_ registration: SelectedRegistration) -> [String] {
+            registration.assets.map(\.asset).map {
+                AudioHubOutbox.externalID(sourceUUID: state.sourceUUID,
+                    sourceRecordRef: AudioHubSelectedMeetingAdmission.sourceRef(meetingID: registration.meetingID, rowID: $0.row.id),
+                    revision: AudioHubSelectedMeetingAdmission.revision(for: $0))
+            }
+        }
+        let pending = Set(try outbox.pending(limit: Int.max).map(\.externalID))
+        let delivered = Set(state.checkpoints.compactMap { checkpoint -> String? in
+            let id = externalID(checkpoint)
+            if checkpoint.reason == Self.coveredByMirror { return id }
+            return state.uploads?[id]?.binding != nil && !pending.contains(id) ? id : nil
+        })
+        let removed = expired.filter { externalIDs($0.value).allSatisfy(delivered.contains) }
+        guard !removed.isEmpty else { return 0 }
+        let kept = registrations.filter { removed[$0.key] == nil }
+        // One recording can be registered under two indexes. Without its
+        // checkpoint a remaining registration would wait for it again.
+        let dropped = Set(removed.values.flatMap(externalIDs)).subtracting(kept.values.flatMap(externalIDs))
+        var candidate = state
+        candidate.selectedRegistrations = kept
+        candidate.checkpoints.removeAll { dropped.contains(externalID($0)) }
+        candidate.uploads = candidate.uploads?.filter { !dropped.contains($0.key) }
+        guard Self.valid(candidate) else { throw Failure.invalidState }
+        try replace(candidate)
+        return removed.count
+    }
+
     /// Freeze the exact first-read bytes before queue/journal admission.
     func stage(sessionID: String, expected: AudioHubRawTranscriptReader.Checkpoint,
                line: AudioHubRawTranscriptReader.ReadResult) throws {
