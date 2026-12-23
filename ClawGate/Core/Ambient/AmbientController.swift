@@ -1033,7 +1033,7 @@ final class AmbientController {
             }
             do { try runtime.registerRawWriter(sessionID: sessionID, snapshot: snapshot) }
             catch {
-                let reason = (error as? AudioHubRuntime.Failure).map { "registration_\($0)" } ?? "registration_failed"
+                let reason = AudioHubRawGapMarker.reason(forRegistration: error)
                 let markerSaved = AudioHubRawGapMarker.record(sessionDirectory: dir, sessionID: sessionID, reason: reason)
                 if !markerSaved {
                     self.log("audio Hub raw gap marker save failed; continuing local source persistence")

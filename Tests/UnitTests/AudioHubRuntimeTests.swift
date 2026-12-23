@@ -279,6 +279,39 @@ final class AudioHubRuntimeTests: XCTestCase {
         }
     }
 
+    /// A meeting's journal cost follows its number of recordings, not recordings
+    /// times index size. The old form took 2 MB for these 120.
+    func testLongMeetingRegistersWithinASmallPartOfTheControlBudget() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let runtime = try fixture.open()
+        let audio = fixture.root.appendingPathComponent("meetings/m/audio")
+        try FileManager.default.createDirectory(at: audio, withIntermediateDirectories: true)
+        let rows = try (0..<120).map { n -> MeetingAudioArchive.Chunk in
+            try Data("audio-\(n)".utf8).write(to: audio.appendingPathComponent("\(n).m4a"))
+            return .init(id: "chunk-\(n)", source: "mic", startedAt: Double(n + 10), endedAt: Double(n + 11), fileName: "\(n).m4a")
+        }
+        let index = try JSONEncoder().encode(rows)
+        try runtime.registerSelectedCommit(meetingID: "m", indexData: index)
+        try index.write(to: audio.appendingPathComponent("index.json"), options: .atomic)
+        try runtime.recover()
+        let pending = try runtime.pendingRecords()
+        XCTAssertEqual(pending.count, 120)
+        let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(pending.first).envelope) as? [String: Any])
+        XCTAssertEqual((envelope["metadata"] as? [String: Any])?["raw_index_sha256"] as? String, Self.hash(index))
+        let size = try Data(contentsOf: fixture.root.appendingPathComponent("runtime/control/control.json")).count
+        XCTAssertLessThan(size, 120 * 1_200)
+        XCTAssertNil(runtime.lastFailure)
+    }
+
+    func testFullJournalIsReportedApartFromOtherRegistrationFailures() throws {
+        let error = AudioHubControlStore.Failure.capacityExceeded
+        XCTAssertEqual(AudioHubRuntime.reasonCode(error), "control_capacity_exceeded")
+        XCTAssertEqual(AudioHubRawGapMarker.reason(forRegistration: error), "registration_capacityExceeded")
+        XCTAssertEqual(AudioHubRawGapMarker.reason(forRegistration: AudioHubRuntime.Failure.unconfigured), "registration_unconfigured")
+        XCTAssertEqual(AudioHubRawGapMarker.reason(forRegistration: CocoaError(.fileNoSuchFile)), "registration_failed")
+    }
+
     func testUnavailableFailureStoreNeverReturnsRegistrationSuccess() throws {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }

@@ -17,6 +17,16 @@ enum AudioHubRawGapMarker {
         let recordedAt: String
     }
 
+    /// Names the cause where it has a fixed code, so a full journal can be told
+    /// from a rejected source. Never the error text.
+    static func reason(forRegistration error: Error) -> String {
+        switch error {
+        case let failure as AudioHubRuntime.Failure: return "registration_\(failure)"
+        case let failure as AudioHubControlStore.Failure: return "registration_\(failure)"
+        default: return "registration_failed"
+        }
+    }
+
     @discardableResult
     static func record(sessionDirectory: URL, sessionID: String, reason: String, now: Date = Date()) -> Bool {
         let url = sessionDirectory.appendingPathComponent(fileName)

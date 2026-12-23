@@ -27,8 +27,17 @@ final class AudioHubControlStore {
 
     /// Immutable, explicit selected-meeting intent. The registration is
     /// durable before any index/outbox admission and is never replaced by a
-    /// later revision.
+    /// later revision. The index is frozen by hash only: every recording of a
+    /// meeting has its own registration, so keeping the index bytes in each one
+    /// grew with the square of the meeting length and filled the journal.
     struct SelectedRegistration: Codable, Equatable {
+        let meetingID: String
+        let indexSHA256: String
+        let assets: [AudioHubSelectedMeetingAdmission.ManifestAsset]
+    }
+
+    /// Version 1 journals hold the whole index in each registration.
+    private struct LegacySelectedRegistration: Codable {
         let meetingID: String
         let indexData: Data
         let assets: [AudioHubSelectedMeetingAdmission.ManifestAsset]
@@ -59,16 +68,20 @@ final class AudioHubControlStore {
         var gapCoverage: String?
     }
 
-    private struct State: Codable {
+    private typealias State = Journal<SelectedRegistration>
+
+    private struct Journal<Registration: Codable>: Codable {
         let version: Int
         let sourceUUID: String
         var checkpoints: [Checkpoint]
         var scans: [String: Scan]?
         var uploads: [String: Upload]?
-        var selectedRegistrations: [String: SelectedRegistration]?
+        var selectedRegistrations: [String: Registration]?
         var selectedGapReasons: [String: String]?
         var selectedRegistrationFailures: [String: SelectedRegistrationFailure]?
     }
+
+    static let coveredByMirror = "covered_by_mirror"
 
     private let stateURL: URL
     private let maxControlBytes: Int
@@ -82,7 +95,7 @@ final class AudioHubControlStore {
         guard UUID(uuidString: sourceUUID)?.uuidString.lowercased() == sourceUUID else { throw Failure.wrongSource }
         self.maxControlBytes = maxControlBytes
         stateURL = directory.appendingPathComponent("control.json")
-        state = State(version: 1, sourceUUID: sourceUUID, checkpoints: [], scans: nil, uploads: nil,
+        state = State(version: 2, sourceUUID: sourceUUID, checkpoints: [], scans: nil, uploads: nil,
                       selectedRegistrations: nil, selectedGapReasons: nil)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var directoryInfo = stat()
@@ -97,18 +110,66 @@ final class AudioHubControlStore {
                   info.st_uid == getuid(), info.st_mode & 0o777 == 0o600,
                   info.st_size <= maxControlBytes else { throw Failure.invalidState }
             let data = try file.read(upToCount: maxControlBytes + 1) ?? Data()
-            guard data.count <= maxControlBytes,
-                  let loaded = try? JSONDecoder().decode(State.self, from: data), loaded.version == 1,
-                  loaded.sourceUUID == sourceUUID, Self.valid(loaded) else { throw Failure.invalidState }
+            guard data.count <= maxControlBytes, let version = Self.version(of: data) else { throw Failure.invalidState }
+            let loaded = version == 1 ? try Self.migrated(data) : try? JSONDecoder().decode(State.self, from: data)
+            guard let loaded, loaded.version == 2, loaded.sourceUUID == sourceUUID,
+                  Self.valid(loaded) else { throw Failure.invalidState }
             state = loaded
             persistedHash = Self.hash(data)
             // Journals written before compaction existed can sit at the cap.
             let compacted = Self.compacted(loaded)
-            if compacted.checkpoints.count != loaded.checkpoints.count { try replace(compacted) }
+            if version == 1 || compacted.checkpoints.count != loaded.checkpoints.count { try replace(compacted) }
         } else {
             guard errno == ENOENT else { throw Failure.invalidState }
             try persist(try encode(state))
         }
+    }
+
+    private static func version(of data: Data) -> Int? {
+        struct Header: Decodable { let version: Int }
+        return (try? JSONDecoder().decode(Header.self, from: data))?.version
+    }
+
+    /// Replace the index bytes of each version 1 registration by their hash.
+    /// Every registration and its gap observation is kept, under the identity
+    /// of the new form.
+    ///
+    /// A registration still waiting in such a journal was stranded when it
+    /// filled up. The historical mirror has delivered those recordings since,
+    /// and the Hub would date and transcribe a late second copy as a new one,
+    /// so they are closed as covered instead of being sent after the fact.
+    private static func migrated(_ data: Data) throws -> State {
+        guard let old = try? JSONDecoder().decode(Journal<LegacySelectedRegistration>.self, from: data) else {
+            throw Failure.invalidState
+        }
+        var registrations: [String: SelectedRegistration] = [:]
+        var gaps: [String: String] = [:]
+        var checkpoints = old.checkpoints
+        for (key, legacy) in old.selectedRegistrations ?? [:] {
+            guard try identity(of: legacy) == key,
+                  let rows = try? JSONDecoder().decode([MeetingAudioArchive.Chunk].self, from: legacy.indexData),
+                  legacy.assets.allSatisfy({ rows.contains($0.row) }) else { throw Failure.invalidState }
+            let registration = SelectedRegistration(meetingID: legacy.meetingID, indexSHA256: hash(legacy.indexData),
+                                                    assets: legacy.assets)
+            let newKey = try identity(of: registration)
+            registrations[newKey] = registration
+            gaps[newKey] = old.selectedGapReasons?[key]
+            guard gaps[newKey] == nil else { continue }
+            for asset in legacy.assets.map(\.asset) where !AudioHubSelectedMeetingAdmission.isAdmitted(
+                meetingID: legacy.meetingID, asset: asset, checkpoints: checkpoints) {
+                checkpoints.append(.init(
+                    sourceRecordRef: AudioHubSelectedMeetingAdmission.sourceRef(meetingID: legacy.meetingID, rowID: asset.row.id),
+                    revisionRef: AudioHubSelectedMeetingAdmission.revision(for: asset),
+                    disposition: "excluded", externalID: nil, reason: coveredByMirror, coverage: "excluded"))
+            }
+        }
+        guard registrations.count == (old.selectedRegistrations ?? [:]).count,
+              gaps.count == (old.selectedGapReasons ?? [:]).count else { throw Failure.invalidState }
+        return State(version: 2, sourceUUID: old.sourceUUID, checkpoints: checkpoints, scans: old.scans,
+                     uploads: old.uploads,
+                     selectedRegistrations: old.selectedRegistrations == nil ? nil : registrations,
+                     selectedGapReasons: old.selectedGapReasons == nil ? nil : gaps,
+                     selectedRegistrationFailures: old.selectedRegistrationFailures)
     }
 
     /// No default start position or implicit backfill. Reopen must name the
@@ -167,7 +228,7 @@ final class AudioHubControlStore {
     func registerSelected(_ registration: SelectedRegistration) throws {
         lock.lock(); defer { lock.unlock() }
         guard !storageFailed, Self.validSelectedRegistration(registration) else { throw Failure.invalidState }
-        let identity = try Self.selectedIdentity(registration)
+        let identity = try Self.identity(of: registration)
         if let existing = state.selectedRegistrations?[identity] {
             guard existing == registration else { throw Failure.invalidState }
             return
@@ -198,7 +259,7 @@ final class AudioHubControlStore {
         guard !storageFailed,
               reason == "source_original_missing" || reason == "source_original_changed",
               Self.validSelectedRegistration(registration),
-              let identity = try? Self.selectedIdentity(registration),
+              let identity = try? Self.identity(of: registration),
               state.selectedRegistrations?[identity] == registration else { throw Failure.invalidState }
         if state.selectedGapReasons?[identity] != nil { return }
         var candidate = state
@@ -453,7 +514,7 @@ final class AudioHubControlStore {
     private static func valid(_ value: State) -> Bool {
         guard (value.scans ?? [:]).allSatisfy({ validSession($0.key) && validScan($0.value) }) else { return false }
         guard (value.selectedRegistrations ?? [:]).allSatisfy({ key, registration in
-            guard let identity = try? selectedIdentity(registration), identity == key else { return false }
+            guard let expected = try? identity(of: registration), expected == key else { return false }
             return validSelectedRegistration(registration)
         }) else { return false }
         guard (value.selectedGapReasons ?? [:]).allSatisfy({ key, reason in
@@ -499,7 +560,8 @@ final class AudioHubControlStore {
             case "enqueued":
                 guard checkpoint.externalID == id, checkpoint.reason == nil, checkpoint.coverage == nil else { return false }
             case "excluded":
-                guard checkpoint.externalID == nil, checkpoint.reason == "source_clock_unknown",
+                guard checkpoint.externalID == nil,
+                      checkpoint.reason == "source_clock_unknown" || checkpoint.reason == coveredByMirror,
                       checkpoint.coverage == "excluded" else { return false }
             default: return false
             }
@@ -521,15 +583,12 @@ final class AudioHubControlStore {
     }
 
     private static func validSelectedRegistration(_ registration: SelectedRegistration) -> Bool {
-        guard validSession(registration.meetingID), !registration.indexData.isEmpty,
-              let indexedRows = try? JSONDecoder().decode([MeetingAudioArchive.Chunk].self, from: registration.indexData),
-              Set(indexedRows.map(\.id)).count == indexedRows.count,
+        guard validSession(registration.meetingID), registration.indexSHA256.count == 64,
+              registration.indexSHA256.allSatisfy({ "0123456789abcdef".contains($0) }),
               !registration.assets.isEmpty else { return false }
-        let indexedByID = Dictionary(uniqueKeysWithValues: indexedRows.map { ($0.id, $0) })
         var assetIDs = Set<String>()
         for asset in registration.assets {
             guard assetIDs.insert(asset.row.id).inserted,
-                  indexedByID[asset.row.id] == asset.row,
                   validSession(asset.row.id), validSession(asset.row.fileName),
                   asset.original.sourceRelativePath == "meetings/\(registration.meetingID)/audio/\(asset.row.fileName)",
                   (try? AudioHubOutbox.OriginalReference(sourceRelativePath: asset.original.sourceRelativePath,
@@ -539,7 +598,7 @@ final class AudioHubControlStore {
         return true
     }
 
-    private static func selectedIdentity(_ registration: SelectedRegistration) throws -> String {
+    private static func identity<Registration: Encodable>(of registration: Registration) throws -> String {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         let bytes = try encoder.encode(registration)
         return hash(bytes)

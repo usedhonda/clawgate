@@ -57,7 +57,8 @@ still require the agreed boundaries below.
 without a default. Its private, atomically synchronized journal records each
 source reference/revision as either `enqueued` or `excluded`. `enqueued` means
 the immutable envelope was durably admitted to the outbound queue, not delivered
-to the Hub. `excluded` records `source_clock_unknown` with no transcript text.
+to the Hub. `excluded` records `source_clock_unknown` with no transcript text,
+or `covered_by_mirror` (see the journal format below).
 Replay of the same reference/revision is idempotent; revisions are distinct.
 
 The control-state budget is checked before enqueuing. If queue persistence
@@ -66,6 +67,20 @@ persistence fails, the pending bytes survive and control mutation is refused
 until reopen. Replay then reuses the same native ID and envelope. A failed gap
 write cannot advance a checkpoint or be reported as an ACK. There is no implicit
 control-record eviction, receipt success, or source-file scan advancement.
+
+The journal format is version 2. Version 1 stored the whole meeting index in
+every selected registration, one per recording, so its size grew with the
+square of the meeting length: a 528-recording meeting filled the 16 MiB budget
+at its 102nd recording and stopped all new audio, transcripts included. Version
+2 keeps only the index SHA-256. A version 1 journal is rewritten once, when it
+is opened. Every registration, gap, checkpoint and upload is kept. Registrations
+still waiting in it are closed as `excluded` with `covered_by_mirror`: the
+historical mirror has delivered those recordings under its own IDs, and the Hub
+would date and transcribe a late native copy as a new recording. One with a gap
+observation stays waiting. An app from before version 2 refuses the new file.
+
+Records of delivered recordings are still kept for good, about 2 KB each, so
+the budget holds roughly 8,000 recordings. Removing them needs its own decision.
 
 `AudioHubMetadataTransport` sends one persisted `clawgate.audio-transcript.v1`
 record only when explicitly called. It checks the source UUID, source/revision
@@ -239,12 +254,13 @@ still fails the whole recovery.
 `/v1/ambient/status` keeps `audioHubLastError` (last stage to write wins) and
 adds body-free fields that stay separate: `audioHubRecoverFailure`,
 `audioHubScanFailure` (fixed codes such as `stale_cursor`, `truncated_cursor`,
-`unsafe_path`, `runtime_state`, `other`), `audioHubScanFailedSessions` and
-`audioHubScannerCount`. Counts and codes never carry paths, session IDs or text.
+`unsafe_path`, `runtime_state`, `control_capacity_exceeded`,
+`control_storage_failed`, `control_stale_writer`, `control_state`, `other`),
+`audioHubScanFailedSessions` and `audioHubScannerCount`. Counts and codes never carry paths, session IDs or text.
 
 The approved budgets are one metadata state of 128 MiB and one control state of
 16 MiB. Activation bytes are deducted from control capacity. Future registration,
-frozen index bytes, scanner state and existing upload/control journals share that
+frozen index hashes, scanner state and existing upload/control journals share that
 same control budget, not per-source allowances.
 
 For a new raw source, the source writer invokes registration while holding its
@@ -253,7 +269,7 @@ register an unlisted source at line zero/offset zero. Registration is durable
 before source append; restart restores registered scanners without resetting the
 cursor. An unregistered nonempty file is rejected, not silently backfilled.
 
-For a new explicitly selected asset, the writer freezes exact index bytes and
+For a new explicitly selected asset, the writer freezes the exact index hash and
 safely inspected row/hash/length references before atomic index commit. Recovery
 requires matching actual committed index rows before admission. A crash before
 index commit leaves pending registration, not successful delivery; a crash after
@@ -277,7 +293,9 @@ Before a verified original reference exists, failures contain only meeting ID,
 index/row SHA-256 identities and a fixed reason, never invented original hash,
 length, bytes, receipts or successful checkpoints. They share the control cap
 and retain the first observation per row across retries/reopen. Unsafe/read
-failures are distinct from missing/changed and never diagnose expiry.
+failures are distinct from missing/changed and never diagnose expiry. A full
+journal records no per-row failure, since those rows would take the space that
+other sources still need; the call fails with `capacityExceeded`.
 Historical committed-original failures may retain the manifest's already
 verified reference as diagnostics only; they never become upload registrations.
 Existing registered rows reuse their first asset/index binding on index-only
@@ -323,7 +341,8 @@ enables a background scan or delivery route merely by being constructed.
 When the first registration of a raw session fails (runtime absent, control
 store full or failing, or a non-empty unregistered file), local persistence
 continues and the session directory gets a body-free `hub-raw-gap.json`
-(`version`, `sessionID`, `reason`, `recordedAt`). The first reason wins. It is
+(`version`, `sessionID`, `reason`, `recordedAt`). A full journal is recorded as
+`registration_capacityExceeded`. The first reason wins. It is
 independent of the control store, never retries, backfills or uploads, and
 marks the session as not covered by the native producer. If the marker cannot
 be saved (including when an existing marker is corrupt or belongs to another

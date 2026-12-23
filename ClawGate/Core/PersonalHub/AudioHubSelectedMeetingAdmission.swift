@@ -2,6 +2,8 @@ import CryptoKit
 import Foundation
 
 /// Explicit, inactive admission of selected rows from a caller-supplied meeting index.
+/// `indexSHA256` names the index frozen at registration; `indexRows` are the rows
+/// the source has committed, which may have gained or reordered rows since.
 struct AudioHubSelectedMeetingAdmission {
     struct Asset {
         let row: MeetingAudioArchive.Chunk
@@ -21,17 +23,15 @@ struct AudioHubSelectedMeetingAdmission {
         return checkpoints.contains { $0.sourceRecordRef == ref && $0.revisionRef == revision }
     }
 
-    static func admit(meetingID: String, indexData: Data, assets: [Asset],
+    static func admit(meetingID: String, indexSHA256: String, indexRows: [MeetingAudioArchive.Chunk], assets: [Asset],
                       selectedIDs: Set<String>, originalsRoot: URL,
                       outbox: AudioHubOutbox, control: AudioHubControlStore) throws -> [AudioHubControlStore.Checkpoint] {
-        guard validComponent(meetingID), !indexData.isEmpty,
+        guard validComponent(meetingID), !indexSHA256.isEmpty,
               !assets.isEmpty, selectedIDs == Set(assets.map { $0.row.id }),
               Set(assets.map { $0.row.id }).count == assets.count else { throw Error.invalidSelection }
-        guard let indexedRows = try? JSONDecoder().decode([MeetingAudioArchive.Chunk].self, from: indexData),
-              Set(indexedRows.map(\.id)).count == indexedRows.count else { throw Error.invalidIndex }
-        let indexedByID = Dictionary(uniqueKeysWithValues: indexedRows.map { ($0.id, $0) })
+        guard Set(indexRows.map(\.id)).count == indexRows.count else { throw Error.invalidIndex }
+        let indexedByID = Dictionary(uniqueKeysWithValues: indexRows.map { ($0.id, $0) })
         guard assets.allSatisfy({ indexedByID[$0.row.id] == $0.row }) else { throw Error.invalidIndex }
-        let indexHash = sha256(indexData)
         var checkpoints: [AudioHubControlStore.Checkpoint] = []
         for asset in assets {
             guard asset.original.byteLength > 0, validComponent(asset.row.id), validComponent(asset.row.fileName),
@@ -51,7 +51,7 @@ struct AudioHubSelectedMeetingAdmission {
             let checkpoint = try control.admitOriginal(sourceRecordRef: ref, revision: revision, original: asset.original, into: outbox) { sourceUUID, externalID in
                 let metadata: [String: Any] = [
                     "source_uuid": sourceUUID, "source_record_ref": ref, "revision_ref": revision,
-                    "raw_index_sha256": indexHash, "meeting_id": meetingID,
+                    "raw_index_sha256": indexSHA256, "meeting_id": meetingID,
                     "stream": asset.row.source, "chunk_id": asset.row.id,
                     "started_at": asset.row.startedAt, "ended_at": asset.row.endedAt,
                     "selection": "explicit", "privacy_flags": NSNull(),
@@ -69,11 +69,11 @@ struct AudioHubSelectedMeetingAdmission {
         return checkpoints
     }
 
-    private static func sourceRef(meetingID: String, rowID: String) -> String {
+    static func sourceRef(meetingID: String, rowID: String) -> String {
         "clawgate:meeting:\(meetingID):audio:\(rowID)"
     }
 
-    private static func revision(for asset: Asset) -> String {
+    static func revision(for asset: Asset) -> String {
         var data = Data()
         for value in [asset.row.id, asset.row.source, String(asset.row.startedAt), String(asset.row.endedAt),
                       asset.row.fileName, asset.original.sha256, String(asset.original.byteLength)] {

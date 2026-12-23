@@ -99,6 +99,13 @@ final class AudioHubRuntime {
             case .readLimitExceeded, .lineLimitExceeded: return "read_limit"
             case .readFailed: return "read_failed"
             }
+        case let e as AudioHubControlStore.Failure:
+            switch e {
+            case .capacityExceeded: return "control_capacity_exceeded"
+            case .storageFailed: return "control_storage_failed"
+            case .staleWriter: return "control_stale_writer"
+            case .invalidBudget, .invalidState, .wrongSource: return "control_state"
+            }
         case is Failure: return "runtime_state"
         default: return "other"
         }
@@ -215,8 +222,8 @@ final class AudioHubRuntime {
                     throw Failure.invalidPath
                 }
                 _ = try AudioHubSelectedMeetingAdmission.admit(
-                    meetingID: registration.meetingID, indexData: registration.indexData,
-                    assets: waiting.map(\.asset),
+                    meetingID: registration.meetingID, indexSHA256: registration.indexSHA256,
+                    indexRows: committed, assets: waiting.map(\.asset),
                     selectedIDs: Set(waiting.map { $0.row.id }),
                     originalsRoot: meetingsRoot, outbox: outbox, control: control)
                 } catch {
@@ -288,6 +295,7 @@ final class AudioHubRuntime {
             guard Self.validComponent(meetingID), indexData.count <= manifest.maxControlBytes else { throw Failure.invalidPath }
             let rows = try JSONDecoder().decode([MeetingAudioArchive.Chunk].self, from: indexData)
             guard !rows.isEmpty, Set(rows.map(\.id)).count == rows.count else { throw Failure.invalidPath }
+            let indexSHA256 = Self.hash(indexData)
             let registrations = try control.selectedRegistrations().filter { $0.meetingID == meetingID }
             var firstFailure: Error?
             for row in rows {
@@ -314,7 +322,11 @@ final class AudioHubRuntime {
                     let reference = try AudioHubOriginalReader.inspect(root: meetingsRoot,
                         relativePath: "meetings/\(meetingID)/audio/\(row.fileName)")
                     let asset = AudioHubSelectedMeetingAdmission.ManifestAsset(row: row, original: reference)
-                    try control.registerSelected(.init(meetingID: meetingID, indexData: indexData, assets: [asset]))
+                    try control.registerSelected(.init(meetingID: meetingID, indexSHA256: indexSHA256, assets: [asset]))
+                } catch AudioHubControlStore.Failure.capacityExceeded {
+                    // A full journal cannot hold an observation either; one per
+                    // row would only use up the space other sources still need.
+                    if firstFailure == nil { firstFailure = AudioHubControlStore.Failure.capacityExceeded }
                 } catch {
                     let reason: String
                     switch error as? AudioHubOriginalReader.Error {
@@ -331,7 +343,7 @@ final class AudioHubRuntime {
                             let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
                             let rowBytes = try encoder.encode(row)
                             try control.recordSelectedRegistrationFailure(.init(meetingID: meetingID,
-                                indexSHA256: Self.hash(indexData), rowSHA256: Self.hash(rowBytes),
+                                indexSHA256: indexSHA256, rowSHA256: Self.hash(rowBytes),
                                 reason: reason, knownOriginal: knownOriginal))
                         }
                     } catch {
