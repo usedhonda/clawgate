@@ -47,7 +47,27 @@ enum MeetingWorkspace {
         candidate.matchStatus == "ambiguous" && !candidate.matchingMeetingIDs.isEmpty
     }
 
-    static func record(candidate: MeetingCandidate, existing: MeetingRecord?) -> MeetingRecord {
+    /// Failures that only say the words were not there yet. Must match what
+    /// `PetModel` stores.
+    static let missingSpeechErrors = [
+        "この会議には文字起こしがありません",
+        "Meet・Google資料を読み取れませんでした。資料のアクセス権と取得状態を確認してください。素材なしとは判定していません。旧議事録は保持しています。",
+    ]
+
+    /// Google's transcript often arrives long after the call. Without local
+    /// recording the first attempt has already failed by then, and a failed
+    /// meeting is not requested again, so reopen it once the words are there.
+    /// Any other failure stays failed: it had speech and needs a person.
+    static func reopensForArrivedTranscript(_ record: MeetingRecord,
+                                            material: MeetingGoogleMaterials.Snapshot?) -> Bool {
+        record.minutesState == "failed" && record.mergedIntoMeetingID == nil &&
+            missingSpeechErrors.contains(record.minutesError ?? "") &&
+            material?.status == .available && !(material?.segments.isEmpty ?? true)
+    }
+
+    static func record(candidate: MeetingCandidate, existing: MeetingRecord?,
+                       material: (String) -> MeetingGoogleMaterials.Snapshot? = { MeetingGoogleMaterials.load(candidateID: $0) })
+        -> MeetingRecord {
         let hash = SHA256.hash(data: Data(candidate.id.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
         var record = existing ?? MeetingRecord(id: "mtg-calendar-" + hash, source: "calendar",
             startedAt: candidate.start.timeIntervalSince1970, endedAt: candidate.end.timeIntervalSince1970,
@@ -58,6 +78,10 @@ enum MeetingWorkspace {
         record.calendarEventStart = candidate.start.timeIntervalSince1970
         record.calendarEventEnd = candidate.end.timeIntervalSince1970
         record.materialCandidateID = candidate.id
+        if record.minutesState == "failed", reopensForArrivedTranscript(record, material: material(candidate.id)) {
+            record.minutesState = "none"
+            record.minutesError = nil
+        }
         return record
     }
 

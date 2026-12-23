@@ -13,6 +13,39 @@ final class MeetingWorkspaceTests: XCTestCase {
                        "integrated-target")
     }
 
+    func testArrivedTranscriptReopensOnlyMeetingsThatFailedForMissingSpeech() {
+        let c = candidate()
+        func material(_ status: MeetingGoogleMaterials.MaterialStatus, spoken: Bool = true) -> MeetingGoogleMaterials.Snapshot {
+            .init(candidateID: c.id, status: status, sources: [], segments: spoken ? [.init(id: "d:t:0",
+                sourceURL: "https://docs.google.com/document/d/d/edit", locator: nil, text: "結論を確認します",
+                isTranscript: true, capturedAt: nil, speakerName: nil)] : [], notes: [], transcriptHash: nil, updatedAt: Date())
+        }
+        func state(_ error: String?, _ snapshot: MeetingGoogleMaterials.Snapshot?, merged: String? = nil) -> String {
+            var failed = MeetingWorkspace.record(candidate: c, existing: nil)
+            failed.minutesState = "failed"; failed.minutesError = error; failed.mergedIntoMeetingID = merged
+            return MeetingWorkspace.record(candidate: c, existing: failed, material: { _ in snapshot }).minutesState
+        }
+        for error in MeetingWorkspace.missingSpeechErrors {
+            XCTAssertEqual(state(error, material(.available)), "none")
+            XCTAssertEqual(state(error, material(.available), merged: "target"), "failed")
+            XCTAssertEqual(state(error, material(.available, spoken: false)), "failed")
+            XCTAssertEqual(state(error, material(.failed)), "failed")
+            XCTAssertEqual(state(error, nil), "failed")
+        }
+        XCTAssertEqual(state("notJSON", material(.available)), "failed")
+        XCTAssertEqual(state(nil, material(.available)), "failed")
+    }
+
+    /// The reopening rule compares stored text, so it must track what is stored.
+    func testMissingSpeechErrorsMatchWhatTheModelStores() throws {
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("ClawGate/UI/Pet/PetModel.swift"), encoding: .utf8)
+        for error in MeetingWorkspace.missingSpeechErrors {
+            XCTAssertTrue(source.contains("state: \"failed\", error: \"\(error)\")"), error)
+        }
+    }
+
     private func candidate(id: String = "c", start: Double = 600, code: String? = nil) -> MeetingCandidate {
         MeetingCandidate(id: id, calendarID: "cal", calendarEventID: "event", title: "Review",
                          start: Date(timeIntervalSince1970: start), end: Date(timeIntervalSince1970: start + 1800),

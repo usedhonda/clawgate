@@ -530,6 +530,14 @@ unverified model or non-retryable execution remains a visible failure; uncertain
 indexed executions retain their existing reconciliation and no-resend rules.
 Slot waits are never reported as generation failures.
 
+A meeting that failed only because no speech was available (no transcript, or
+unreadable Meet material) is reopened by the calendar refresh once its Meet
+transcript is available. Any other failure stays failed until the owner acts.
+
+Recording that the owner stopped stays off across launches. When a Meet call
+starts while it is off, the pet says so at most once in 30 minutes; the app
+never turns the microphone on by itself.
+
 With installed speech models, on-device STT may run while offline. Its persisted
 transcripts are independent of the online minutes-generation queue. Going online
 later resumes generation from stored inputs rather than requiring another capture

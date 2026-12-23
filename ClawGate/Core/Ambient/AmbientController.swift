@@ -197,6 +197,7 @@ final class AmbientController {
     private let systemTap: SystemAudioTap
     private var meetingActive = false
     private var meetingLastSeen: Date?
+    private var notRecordedWarnedAt: Date?
     private var meetingExpiryTimer: DispatchSourceTimer?
     private var recentSystemSegments: [TranscriptSegment] = []
     /// Last words each stream said, carried into its next whisper call.
@@ -401,8 +402,23 @@ final class AmbientController {
             self.meetingActive = inCall
             self.meetingLastSeen = inCall ? Date() : nil
             if wasActive != inCall { self.log("ambient meeting \(inCall ? "started" : "ended")") }
+            if inCall, !wasActive, !self.streaming { self.warnMeetingNotRecorded() }
             self.handleMeetingEvent(self.meetings.heartbeat(inCall: inCall, meta: meta))
             self.reconcileSystemTapLocked()
+        }
+    }
+
+    /// Recording that the owner stopped stays off, including across launches.
+    /// Say so when a call starts; never turn the microphone on for them.
+    /// A tab that drops and resumes its heartbeat is still the same call.
+    private func warnMeetingNotRecorded() {
+        if let warned = notRecordedWarnedAt, Date().timeIntervalSince(warned) < 1800 { return }
+        notRecordedWarnedAt = Date()
+        log("ambient meeting started while recording is off")
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .petBubbleNotify, object: nil, userInfo: [
+                "text": "会議が始まりましたが、録音は止まっています。議事録を残すなら、メニューから録音を開始してください。",
+                "source": "ambient"])
         }
     }
 
