@@ -180,7 +180,7 @@ final class MeetingFusionTests: XCTestCase {
                 """
                 let binding: [String: Any] = ["version": 1, "requestFingerprintScheme": MinutesRequestFingerprint.scheme,
                     "requestFingerprint": try request.requestFingerprint(), "resolvedModel": MinutesExecutionSendParams.model,
-                    "resolvedThinking": "high", "degraded": false, "fallbackReason": NSNull(),
+                    "resolvedThinking": MinutesExecutionSendParams.thinking, "degraded": false, "fallbackReason": NSNull(),
                     "isolationApplied": true, "nonprojectionApplied": true, "retentionApplied": true]
                 let object: [String: Any] = ["status": "terminal", "sessionKey": request.sessionKey,
                     "runId": request.idempotencyKey, "executionBinding": binding,

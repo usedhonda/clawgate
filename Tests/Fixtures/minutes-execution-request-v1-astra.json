@@ -1,0 +1,14 @@
+{
+  "request": {
+    "sessionKey": "agent:example:main",
+    "idempotencyKey": "00000000-0000-4000-8000-000000000001",
+    "model": "openai/gpt-6.3-astra",
+    "thinking": "medium",
+    "requestLocalContext": true,
+    "nonprojection": true,
+    "retainTerminalResult": true,
+    "message": "議事録\nCafé"
+  },
+  "scheme": "openclaw-execution-request-v1",
+  "sha256": "5189166ca91153dc25854f2071a420d96b28960fedbe39bf570f21eedd328172"
+}

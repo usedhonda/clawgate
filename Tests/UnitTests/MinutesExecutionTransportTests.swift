@@ -10,7 +10,7 @@ final class MinutesExecutionTransportTests: XCTestCase {
     private var binding: [String: Any] {
         ["version": 1, "requestFingerprintScheme": MinutesRequestFingerprint.scheme,
          "requestFingerprint": try! request.requestFingerprint(), "resolvedModel": MinutesExecutionSendParams.model,
-         "resolvedThinking": "high", "degraded": false, "fallbackReason": NSNull(),
+         "resolvedThinking": MinutesExecutionSendParams.thinking, "degraded": false, "fallbackReason": NSNull(),
          "isolationApplied": true, "nonprojectionApplied": true, "retentionApplied": true]
     }
 
@@ -20,7 +20,7 @@ final class MinutesExecutionTransportTests: XCTestCase {
 
     private var ack: [String: Any] {
         ["status": "started", "sessionKey": owner.sessionKey, "runId": owner.runId,
-         "resolvedModel": "openai/gpt-6.1-sol", "resolvedThinking": "high", "degraded": false,
+         "resolvedModel": "openai/gpt-6.3-astra", "resolvedThinking": "medium", "degraded": false,
          "fallbackReason": NSNull(), "isolationApplied": true, "nonprojectionApplied": true,
          "resultRetentionExpiresAt": NSNull(), "executionBinding": binding]
     }
@@ -30,8 +30,8 @@ final class MinutesExecutionTransportTests: XCTestCase {
         let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as! [String: Any]
         XCTAssertEqual(Set(encoded.keys), ["sessionKey", "message", "idempotencyKey", "model", "thinking",
                                            "requestLocalContext", "nonprojection", "retainTerminalResult"])
-        XCTAssertEqual(encoded["model"] as? String, "openai/gpt-6.1-sol")
-        XCTAssertEqual(encoded["thinking"] as? String, "high")
+        XCTAssertEqual(encoded["model"] as? String, "openai/gpt-6.3-astra")
+        XCTAssertEqual(encoded["thinking"] as? String, "medium")
         for field in ["requestLocalContext", "nonprojection", "retainTerminalResult"] {
             XCTAssertEqual(encoded[field] as? Bool, true)
         }
@@ -44,7 +44,7 @@ final class MinutesExecutionTransportTests: XCTestCase {
     func testAckRequiresExactOwnerModelAndAllAppliedGuarantees() throws {
         XCTAssertEqual(try MinutesExecutionAck.validate(payload(ack), expected: request).runId, owner.runId)
         let mutations: [(String, Any)] = [("runId", "other-run"), ("sessionKey", "other-session"),
-            ("resolvedModel", "openai/gpt-6-sol"), ("resolvedThinking", "medium"),
+            ("resolvedModel", "openai/gpt-6.1-sol"), ("resolvedThinking", "high"),
             ("degraded", true), ("fallbackReason", "unavailable"), ("isolationApplied", false),
             ("nonprojectionApplied", false), ("resultRetentionExpiresAt", 123)]
         for (key, value) in mutations {
@@ -61,8 +61,8 @@ final class MinutesExecutionTransportTests: XCTestCase {
         let request = MinutesModelSendParams(sessionKey: owner.sessionKey, message: "fixture", idempotencyKey: owner.runId)
         let value = try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as! [String: Any]
         XCTAssertEqual(Set(value.keys), ["sessionKey", "message", "idempotencyKey", "model", "thinking"])
-        XCTAssertEqual(value["model"] as? String, "openai/gpt-6.1-sol")
-        XCTAssertEqual(value["thinking"] as? String, "high")
+        XCTAssertEqual(value["model"] as? String, "openai/gpt-6.3-astra")
+        XCTAssertEqual(value["thinking"] as? String, "medium")
         var response = ack
         for key in ["sessionKey", "isolationApplied", "nonprojectionApplied", "resultRetentionExpiresAt"] {
             response.removeValue(forKey: key)
@@ -72,11 +72,11 @@ final class MinutesExecutionTransportTests: XCTestCase {
         XCTAssertThrowsError(try MinutesModelAck.validate(payload(response), expectedRunID: owner.runId))
         response["degraded"] = false; response["fallbackReason"] = "model_unavailable"
         XCTAssertThrowsError(try MinutesModelAck.validate(payload(response), expectedRunID: owner.runId))
-        response["fallbackReason"] = NSNull(); response["resolvedThinking"] = "medium"
+        response["fallbackReason"] = NSNull(); response["resolvedThinking"] = "high"
         XCTAssertThrowsError(try MinutesModelAck.validate(payload(response), expectedRunID: owner.runId))
-        response["resolvedThinking"] = "high"; response["resolvedModel"] = "openai/gpt-6-sol"
+        response["resolvedThinking"] = "medium"; response["resolvedModel"] = "openai/gpt-6.1-sol"
         XCTAssertThrowsError(try MinutesModelAck.validate(payload(response), expectedRunID: owner.runId))
-        response["resolvedModel"] = "openai/gpt-6.1-sol"; response["runId"] = "another"
+        response["resolvedModel"] = "openai/gpt-6.3-astra"; response["runId"] = "another"
         XCTAssertThrowsError(try MinutesModelAck.validate(payload(response), expectedRunID: owner.runId))
     }
 
@@ -112,19 +112,47 @@ final class MinutesExecutionTransportTests: XCTestCase {
         XCTAssertThrowsError(try MinutesExecutionRead.validate(payload(response), expected: request))
     }
     func testSharedLP8VectorPreservesExactUnicodeAndNewlines() throws {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Fixtures/minutes-execution-request-v1.json")
         struct Vector: Decodable { let request: MinutesExecutionSendParams; let scheme: String; let sha256: String }
-        let vector = try JSONDecoder().decode(Vector.self, from: Data(contentsOf: url))
-        XCTAssertEqual(try vector.request.requestFingerprint(), vector.sha256)
-        XCTAssertEqual(vector.scheme, MinutesRequestFingerprint.scheme)
-        for text in [vector.request.message + "x", vector.request.message.precomposedStringWithCanonicalMapping,
-                     vector.request.message.replacingOccurrences(of: "\n", with: "\r\n")] {
-            XCTAssertNotEqual(try MinutesExecutionSendParams(sessionKey: vector.request.sessionKey, message: text,
-                              idempotencyKey: vector.request.idempotencyKey).requestFingerprint(), vector.sha256)
+        // The first vector uses the earlier target: saved requests must keep
+        // their own model and stay verifiable after the target changes.
+        for (name, model, thinking) in [("minutes-execution-request-v1", "openai/gpt-6.1-sol", "high"),
+                                        ("minutes-execution-request-v1-astra", "openai/gpt-6.3-astra", "medium")] {
+            let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("Fixtures/\(name).json")
+            let vector = try JSONDecoder().decode(Vector.self, from: Data(contentsOf: url))
+            XCTAssertEqual(vector.request.model, model)
+            XCTAssertEqual(vector.request.thinking, thinking)
+            XCTAssertEqual(try vector.request.requestFingerprint(), vector.sha256)
+            XCTAssertEqual(vector.scheme, MinutesRequestFingerprint.scheme)
+            let encoded = try JSONEncoder().encode(vector.request)
+            XCTAssertEqual(try JSONDecoder().decode(MinutesExecutionSendParams.self, from: encoded).requestFingerprint(), vector.sha256)
+            for text in [vector.request.message + "x", vector.request.message.precomposedStringWithCanonicalMapping,
+                         vector.request.message.replacingOccurrences(of: "\n", with: "\r\n")] {
+                var object = try JSONSerialization.jsonObject(with: encoded) as! [String: Any]
+                object["message"] = text
+                let changed = try JSONDecoder().decode(MinutesExecutionSendParams.self,
+                    from: JSONSerialization.data(withJSONObject: object))
+                XCTAssertNotEqual(try changed.requestFingerprint(), vector.sha256)
+            }
         }
-        let encoded = try JSONEncoder().encode(vector.request)
-        XCTAssertEqual(try JSONDecoder().decode(MinutesExecutionSendParams.self, from: encoded).requestFingerprint(), vector.sha256)
+    }
+
+    func testSavedRequestAcceptsOnlyKnownTargetsAndItsOwnBinding() throws {
+        var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as! [String: Any]
+        for (model, thinking) in [("openai/gpt-6.1-sol", "medium"), ("openai/gpt-6.3-astra", "high"), ("openai/other", "medium")] {
+            object["model"] = model; object["thinking"] = thinking
+            XCTAssertThrowsError(try JSONDecoder().decode(MinutesExecutionSendParams.self,
+                from: JSONSerialization.data(withJSONObject: object)), model + thinking)
+        }
+        object["model"] = "openai/gpt-6.1-sol"; object["thinking"] = "high"
+        let earlier = try JSONDecoder().decode(MinutesExecutionSendParams.self,
+            from: JSONSerialization.data(withJSONObject: object))
+        var saved = binding
+        saved["requestFingerprint"] = try earlier.requestFingerprint()
+        saved["resolvedModel"] = "openai/gpt-6.1-sol"; saved["resolvedThinking"] = "high"
+        let decoded = try JSONDecoder().decode(MinutesExecutionBinding.self, from: JSONSerialization.data(withJSONObject: saved))
+        XCTAssertTrue(decoded.matches(earlier))
+        XCTAssertFalse(decoded.matches(request))
     }
 
     func testRetainedBindingAndExpiryFailClosedWithoutAck() throws {

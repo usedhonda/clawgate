@@ -29,7 +29,7 @@ final class MeetingMinutesExecutionFinalizerTests: XCTestCase {
 
     private func ack(_ d: MeetingMinutesExecutionState.Dispatch) throws -> MinutesExecutionAck {
         let fields: [String: Any] = ["resolvedModel": MinutesExecutionSendParams.model,
-            "resolvedThinking": "high", "degraded": false, "fallbackReason": NSNull(),
+            "resolvedThinking": MinutesExecutionSendParams.thinking, "degraded": false, "fallbackReason": NSNull(),
             "isolationApplied": true, "nonprojectionApplied": true]
         var binding = fields
         binding["retentionApplied"] = true; binding["version"] = 1

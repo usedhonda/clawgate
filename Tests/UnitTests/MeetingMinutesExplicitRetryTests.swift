@@ -22,7 +22,7 @@ final class MeetingMinutesExplicitRetryTests: XCTestCase {
             private func ack(_ request: MinutesExecutionSendParams) throws -> MinutesExecutionAck {
                 let binding: [String: Any] = ["version": 1, "requestFingerprintScheme": MinutesRequestFingerprint.scheme,
                     "requestFingerprint": try request.requestFingerprint(), "resolvedModel": MinutesExecutionSendParams.model,
-                    "resolvedThinking": "high", "degraded": false, "fallbackReason": NSNull(),
+                    "resolvedThinking": MinutesExecutionSendParams.thinking, "degraded": false, "fallbackReason": NSNull(),
                     "isolationApplied": true, "nonprojectionApplied": true, "retentionApplied": true]
                 var object: [String: Any] = ["status": "started", "sessionKey": request.sessionKey,
                     "runId": request.idempotencyKey, "executionBinding": binding,
@@ -115,7 +115,7 @@ final class MeetingMinutesExplicitRetryTests: XCTestCase {
     private func ack(_ request: MinutesExecutionSendParams) throws -> MinutesExecutionAck {
         let binding: [String: Any] = ["version": 1, "requestFingerprintScheme": MinutesRequestFingerprint.scheme,
             "requestFingerprint": try request.requestFingerprint(), "resolvedModel": MinutesExecutionSendParams.model,
-            "resolvedThinking": "high", "degraded": false, "fallbackReason": NSNull(),
+            "resolvedThinking": MinutesExecutionSendParams.thinking, "degraded": false, "fallbackReason": NSNull(),
             "isolationApplied": true, "nonprojectionApplied": true, "retentionApplied": true]
         var object: [String: Any] = ["status": "started", "sessionKey": request.sessionKey,
             "runId": request.idempotencyKey, "executionBinding": binding, "resultRetentionExpiresAt": NSNull()]

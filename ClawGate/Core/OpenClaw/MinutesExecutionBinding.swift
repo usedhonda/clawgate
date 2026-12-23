@@ -17,7 +17,7 @@ enum MinutesRequestFingerprint {
         var hash = SHA256()
         hash.update(data: Data((scheme + "\0").utf8))
         let fields = [request.sessionKey, request.idempotencyKey,
-                      MinutesExecutionSendParams.model, MinutesExecutionSendParams.thinking,
+                      request.model, request.thinking,
                       "1", "1", "1", request.message]
         for field in fields {
             let count = field.utf8.count
@@ -81,7 +81,7 @@ struct MinutesExecutionBinding: Codable, Equatable {
     func matches(_ request: MinutesExecutionSendParams) -> Bool {
         version == 1 && requestFingerprintScheme == MinutesRequestFingerprint.scheme &&
         requestFingerprint == (try? request.requestFingerprint()) &&
-        resolvedModel == MinutesExecutionSendParams.model && resolvedThinking == MinutesExecutionSendParams.thinking &&
+        resolvedModel == request.model && resolvedThinking == request.thinking &&
         !degraded && fallbackReason == nil && isolationApplied && nonprojectionApplied && retentionApplied
     }
 

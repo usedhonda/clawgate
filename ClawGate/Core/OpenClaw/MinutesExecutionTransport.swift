@@ -28,11 +28,18 @@ enum MinutesModelAck {
 /// Dedicated minutes wire, not a replacement for ordinary chat or Pet Log.
 /// The default-off pilot caller requires the Gateway activation checkpoint.
 struct MinutesExecutionSendParams: Codable, Equatable {
-    static let model = "openai/gpt-6.1-sol"
-    static let thinking = "high"
+    /// The model every new minutes request asks for.
+    static let model = "openai/gpt-6.3-astra"
+    static let thinking = "medium"
+    /// Earlier targets. A saved request keeps the model it was sent with, so
+    /// its fingerprint and binding stay verifiable; it is never sent again as is.
+    private static let earlierTargets = [("openai/gpt-6.1-sol", "high")]
+
     let sessionKey: String
     let message: String
     let idempotencyKey: String
+    let model: String
+    let thinking: String
 
     enum CodingKeys: String, CodingKey {
         case sessionKey, message, idempotencyKey, model, thinking
@@ -41,6 +48,7 @@ struct MinutesExecutionSendParams: Codable, Equatable {
 
     init(sessionKey: String, message: String, idempotencyKey: String) {
         self.sessionKey = sessionKey; self.message = message; self.idempotencyKey = idempotencyKey
+        model = Self.model; thinking = Self.thinking
     }
 
     init(from decoder: Decoder) throws {
@@ -48,8 +56,10 @@ struct MinutesExecutionSendParams: Codable, Equatable {
         sessionKey = try c.decode(String.self, forKey: .sessionKey)
         message = try c.decode(String.self, forKey: .message)
         idempotencyKey = try c.decode(String.self, forKey: .idempotencyKey)
-        guard try c.decode(String.self, forKey: .model) == Self.model,
-              try c.decode(String.self, forKey: .thinking) == Self.thinking,
+        let model = try c.decode(String.self, forKey: .model)
+        let thinking = try c.decode(String.self, forKey: .thinking)
+        self.model = model; self.thinking = thinking
+        guard ([(Self.model, Self.thinking)] + Self.earlierTargets).contains(where: { $0 == (model, thinking) }),
               try c.decode(Bool.self, forKey: .requestLocalContext),
               try c.decode(Bool.self, forKey: .nonprojection),
               try c.decode(Bool.self, forKey: .retainTerminalResult) else {
@@ -65,8 +75,8 @@ struct MinutesExecutionSendParams: Codable, Equatable {
         try c.encode(sessionKey, forKey: .sessionKey)
         try c.encode(message, forKey: .message)
         try c.encode(idempotencyKey, forKey: .idempotencyKey)
-        try c.encode(Self.model, forKey: .model)
-        try c.encode(Self.thinking, forKey: .thinking)
+        try c.encode(model, forKey: .model)
+        try c.encode(thinking, forKey: .thinking)
         try c.encode(true, forKey: .requestLocalContext)
         try c.encode(true, forKey: .nonprojection)
         try c.encode(true, forKey: .retainTerminalResult)

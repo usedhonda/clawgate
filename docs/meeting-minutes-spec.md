@@ -78,8 +78,11 @@ run the existing grounded overview pass.
 
 The target dedicated execution path requires typed `chat.send` flags
 `requestLocalContext`, `nonprojection`, and `retainTerminalResult`, all true.
-The minutes-only target requests `openai/gpt-6.1-sol` with `thinking=high`;
-Pet Log and ordinary-chat defaults remain unchanged. The ACK must confirm
+The minutes-only target requests `openai/gpt-6.3-astra` with `thinking=medium`;
+Pet Log and ordinary-chat defaults remain unchanged. A saved request keeps the
+model and thinking it was sent with, so requests made for the earlier
+`openai/gpt-6.1-sol` / `high` target stay readable and verifiable; every new
+request, including an explicit retry, uses the current target. The ACK must confirm
 that exact resolution without degradation or fallback, as well as
 `isolationApplied` and `nonprojectionApplied`; absent/false confirmation is
 an activation failure, not an ordinary-chat fallback. Input must consist of the frozen minutes
