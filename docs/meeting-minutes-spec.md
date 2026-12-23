@@ -126,7 +126,8 @@ checks, reserves the new key durably, and sends once. A stale/repeated ticket,
 unknown/running owner or non-retryable terminal does not authorize retry.
 Single-part acceptance never consumes retry tickets.
 Disconnect, notFound, expiration, malformed binding or an unknown ACK never
-authorize regeneration. Private fsync/locking/CAS writes reject stale writers;
+authorize regeneration under a new key. The one automatic exception is the overview
+resend described below. Private fsync/locking/CAS writes reject stale writers;
 a persistence error requires reopening the sidecar. Sidecars use
 `minutes-execution-<revision-hash>.json`, keyed by job fingerprint and exact
 envelope hashes (including request IDs), so explicit regeneration preserves old
@@ -335,6 +336,18 @@ Calendar candidates and stored records join only by an exact event instance
 overlap. Rough audio overlap or a shared event ID alone is not an association.
 Selecting an unassociated candidate opens its allowlisted calendar URL; creating
 a local meeting from it is a separate explicit action, or automatic as below.
+
+### Resending an overview request that was never admitted
+
+The overview pass sends its stored request again, byte for byte and under the same
+idempotency key, only when a successful read says `notFound`, no ACK was ever
+stored, and either the Gateway answered the last send with an error or that send
+is less than 24 hours old. The Gateway writes its record before running the model
+and keeps it for at least 48 hours, so within that time `notFound` proves that
+nothing ran; it also admits one key once, so a late duplicate returns the existing
+execution. Each pass resends at most once, then parks for five minutes. An ACKed or
+expired request, an older send whose outcome is unknown, and ledgers without a send time
+stay read-only. Indexed part executions are unchanged.
 
 ### Automatic in-person meetings
 

@@ -54,6 +54,11 @@ struct MeetingMinutesExecutionState: Codable, Equatable {
         var outcome: Outcome?
         var answerCorrection: AnswerCorrection? = nil
         var rejectedCompletedOutcome: Outcome? = nil
+        /// Epoch seconds of the latest send. Nil in ledgers written before
+        /// 2026-12-23, which are never sent again automatically.
+        var submittedAt: Double? = nil
+        /// The Gateway answered the latest send with an error instead of an ACK.
+        var refused: Bool? = nil
     }
     struct Dispatch: Equatable {
         let index: Int; let attempt: Int; let idempotencyKey: String
@@ -231,6 +236,7 @@ struct MeetingMinutesExecutionState: Codable, Equatable {
         candidate.parts[index].executionBinding = nil
         candidate.parts[index].idempotencyKey = key; candidate.parts[index].sessionKey = sessionKey
         candidate.parts[index].runId = nil; candidate.parts[index].reason = nil; candidate.parts[index].retryable = false; candidate.parts[index].outcome = nil
+        candidate.parts[index].submittedAt = Date().timeIntervalSince1970; candidate.parts[index].refused = nil
         try commit(candidate, store: store, id: id)
         return Dispatch(index: index, attempt: candidate.parts[index].attempt, idempotencyKey: key, sessionKey: sessionKey, request: request)
     }
@@ -301,6 +307,8 @@ struct MeetingMinutesExecutionState: Codable, Equatable {
         candidate.parts[rejected.index].attempt = 2
         candidate.parts[rejected.index].status = .submitting
         candidate.parts[rejected.index].reason = nil
+        candidate.parts[rejected.index].submittedAt = Date().timeIntervalSince1970
+        candidate.parts[rejected.index].refused = nil
         try commit(candidate, store: store, id: id)
         return Dispatch(index: rejected.index, attempt: 2, idempotencyKey: key,
                         sessionKey: rejected.sessionKey, request: request)
@@ -359,6 +367,43 @@ struct MeetingMinutesExecutionState: Codable, Equatable {
         guard parts[dispatch.index].reason != "invalid_answer_unrepairable" else { return }
         var candidate = self
         candidate.parts[dispatch.index].reason = "invalid_answer_unrepairable"
+        try commit(candidate, store: store, id: id)
+    }
+
+    /// The Gateway keeps every admitted request for at least this long, so a
+    /// notFound within it proves that the request was never admitted.
+    static let admissionRecordSeconds = 24.0 * 3600
+
+    /// Remember that the Gateway itself refused this send. A lost connection or
+    /// a timeout is not a refusal.
+    mutating func noteRefusal(_ dispatch: Dispatch, store: MeetingStore, id: String) throws {
+        try updateSubmitting(dispatch, store: store, id: id) { $0.refused = true }
+    }
+
+    /// The caller has just read notFound. Permit sending the same stored request
+    /// under the same key, which the Gateway admits at most once. Returns false
+    /// when the absence does not prove that nothing ran.
+    mutating func reserveResend(_ dispatch: Dispatch, now: Date, store: MeetingStore, id: String) throws -> Bool {
+        guard parts.indices.contains(dispatch.index) else { throw LedgerError.staleOwner }
+        let part = parts[dispatch.index]
+        guard part.status == .submitting else { return false }
+        let age = part.submittedAt.map { now.timeIntervalSince1970 - $0 }
+        guard part.refused == true || age.map({ $0 >= 0 && $0 < Self.admissionRecordSeconds }) == true else { return false }
+        try updateSubmitting(dispatch, store: store, id: id) {
+            $0.submittedAt = now.timeIntervalSince1970; $0.refused = nil
+        }
+        return true
+    }
+
+    private mutating func updateSubmitting(_ dispatch: Dispatch, store: MeetingStore, id: String,
+                                           _ change: (inout Part) -> Void) throws {
+        guard parts.indices.contains(dispatch.index) else { throw LedgerError.staleOwner }
+        let old = parts[dispatch.index]
+        try owner(old, index: dispatch.index, attempt: dispatch.attempt,
+                  key: dispatch.idempotencyKey, sessionKey: dispatch.sessionKey)
+        guard old.status == .submitting, old.request == dispatch.request else { throw LedgerError.invalidTransition }
+        var candidate = self
+        change(&candidate.parts[dispatch.index])
         try commit(candidate, store: store, id: id)
     }
 

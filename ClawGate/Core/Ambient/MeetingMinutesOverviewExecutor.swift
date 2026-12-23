@@ -42,13 +42,17 @@ actor MeetingMinutesOverviewExecutor {
     /// slot back after a while instead of holding up every other meeting.
     private var unansweredReads = 0
     static let maxUnansweredReads = 6
+    /// One send of an unadmitted request per pass; the caller parks in between.
+    private var resent = false
+    private let now: () -> Date
     private var correctionRequestKey: String?
     private let correctionRequested: Bool
     nonisolated let hasAutomaticRecoveryCheckpoint: Bool
 
     init(frozenJob: MeetingMinutesJob, completedJob: MeetingMinutesJob,
          record: MeetingRecord, store: MeetingStore, id: String, sessionKey: String,
-         send: @escaping Send, read: @escaping Read, correctionRequested: Bool = false) throws {
+         send: @escaping Send, read: @escaping Read, correctionRequested: Bool = false,
+         now: @escaping () -> Date = Date.init) throws {
         guard id == record.id,
               frozenJob.fingerprint == completedJob.fingerprint,
               frozenJob.envelopes == completedJob.envelopes,
@@ -61,7 +65,7 @@ actor MeetingMinutesOverviewExecutor {
         }
         self.frozenJob = frozenJob; self.completedJob = completedJob
         self.record = record; self.store = store; self.id = id; self.sessionKey = sessionKey
-        self.send = send; self.read = read
+        self.send = send; self.read = read; self.now = now
         self.correctionRequested = correctionRequested
         guard let snapshot = completedJob.frozenEnvelope,
               let startedAt = ISO8601DateFormatter().date(from: snapshot.startedAt),
@@ -186,6 +190,11 @@ actor MeetingMinutesOverviewExecutor {
                 return unansweredReads < Self.maxUnansweredReads ? .recovering : .unavailable
             }
             unansweredReads = 0
+            if result.result == .notFound, !resent,
+               try ledger.reserveResend(dispatch, now: now(), store: store, id: id) {
+                resent = true
+                return try await submit(dispatch, ledger: ledger)
+            }
             guard result.binding?.matches(dispatch.request) == true else { return .unavailable }
             if result.result == .expired || result.result == .notFound {
                 self.ledger = ledger; return .unavailable
@@ -231,12 +240,7 @@ actor MeetingMinutesOverviewExecutor {
                         }
                         correctionRequestKey = nil
                         self.ledger = ledger
-                        let ack: MinutesExecutionAck
-                        do { ack = try await send(correction.request) }
-                        catch { return .recovering }
-                        try ledger.acknowledge(correction, ack: ack, store: store, id: id)
-                        self.ledger = ledger
-                        return .pending
+                        return try await submit(correction, ledger: ledger)
                     }
                     return .failed
                 }
@@ -270,13 +274,31 @@ actor MeetingMinutesOverviewExecutor {
         }
         let dispatch = try ledger.reserve(index: index, sessionKey: sessionKey, message: message,
                                           store: store, id: id)
+        return try await submit(dispatch, ledger: ledger)
+    }
+
+    /// Sends a request that the ledger already holds as submitting.
+    private func submit(_ dispatch: MeetingMinutesExecutionState.Dispatch,
+                        ledger current: MeetingMinutesExecutionState) async throws -> State {
+        var ledger = current
         self.ledger = ledger
         let ack: MinutesExecutionAck
         do { ack = try await send(dispatch.request) }
-        catch { return .recovering }
+        catch {
+            if Self.isRefusal(error) {
+                try ledger.noteRefusal(dispatch, store: store, id: id)
+                self.ledger = ledger
+            }
+            return .recovering
+        }
         try ledger.acknowledge(dispatch, ack: ack, store: store, id: id)
         self.ledger = ledger
         return .pending
+    }
+
+    private static func isRefusal(_ error: Error) -> Bool {
+        if case OpenClawError.serverError = error { return true }
+        return (error as? MinutesExecutionTransportError) == .admissionRejected
     }
 
     private func stageInput(index: Int, ledger: MeetingMinutesExecutionState) throws -> MeetingMinutesSummaryPass.Input {

@@ -49,6 +49,118 @@ final class MeetingMinutesOverviewExecutorTests: XCTestCase {
         XCTAssertEqual(sends, 1)
     }
 
+    // MARK: - Resending a request the Gateway never admitted
+
+    private actor Gate {
+        enum Mode { case refuse, drop, admit }
+        var mode: Mode
+        var absent = true
+        var requests: [MinutesExecutionSendParams] = []
+        init(_ mode: Mode) { self.mode = mode }
+        func set(_ mode: Mode) { self.mode = mode }
+        func keepRecord() { absent = false }
+        func send(_ request: MinutesExecutionSendParams) throws -> MinutesExecutionAck {
+            requests.append(request)
+            switch mode {
+            case .refuse: throw OpenClawError.serverError(code: "UNAVAILABLE", message: "fixture")
+            case .drop: throw URLError(.networkConnectionLost)
+            case .admit:
+                return try MinutesExecutionAck.validate(try payload(request, ["status": "started",
+                    "resultRetentionExpiresAt": NSNull()]), expected: request)
+            }
+        }
+        func read(_ request: MinutesExecutionSendParams) throws -> MinutesExecutionRead {
+            let object = absent ? try JSONDecoder().decode(IncomingPayload.self, from: Data(#"{"status":"notFound"}"#.utf8))
+                : try payload(request, ["status": "expired"])
+            return try MinutesExecutionRead.validate(object, expected: request)
+        }
+        private func payload(_ request: MinutesExecutionSendParams, _ extra: [String: Any]) throws -> IncomingPayload {
+            let binding: [String: Any] = ["version": 1, "requestFingerprintScheme": MinutesRequestFingerprint.scheme,
+                "requestFingerprint": try request.requestFingerprint(), "resolvedModel": MinutesExecutionSendParams.model,
+                "resolvedThinking": MinutesExecutionSendParams.thinking, "degraded": false, "fallbackReason": NSNull(),
+                "isolationApplied": true, "nonprojectionApplied": true, "retentionApplied": true]
+            var object = extra.merging(["sessionKey": request.sessionKey, "runId": request.idempotencyKey,
+                                        "executionBinding": binding]) { a, _ in a }
+            // An ACK also repeats the binding at the top level.
+            if extra["status"] as? String == "started" { object.merge(binding) { a, _ in a } }
+            return try JSONDecoder().decode(IncomingPayload.self, from: JSONSerialization.data(withJSONObject: object))
+        }
+    }
+
+    /// Returns a factory, so each call reopens the ledger like an app restart.
+    private func passes(_ gate: Gate) throws -> (Double) throws -> MeetingMinutesOverviewExecutor {
+        let record = MeetingRecord(id: "overview-resend", source: "manual", startedAt: 0, endedAt: 20, timeZone: "UTC",
+            title: "Fixture", conferenceCode: nil, participants: [], minutesState: "pending", minutesError: nil)
+        let envelope = MeetingMinutesEnvelope.build(record: record, segments: (0..<2).map { index in
+            TranscriptSegment(startSeconds: Double(index), endSeconds: Double(index + 1),
+                              text: String(repeating: String(index), count: 160))
+        })
+        let envelopes = MeetingMinutes.chunked(envelope, maxCharacters: 120)
+        let answers = envelopes.enumerated().map { index, part in
+            MeetingMinutes(title: "Fixture", summary: "Part \(index + 1)", topics: [], decisions: [],
+                actionItems: [], openQuestions: [],
+                evidence: [MeetingEvidence(claim: "Part \(index + 1)", segmentIds: part.segments.map(\.id))],
+                attendance: nil, language: nil)
+        }
+        let fingerprint = MeetingMinutesJob.fingerprint(envelope)
+        let frozen = MeetingMinutesJob(fingerprint: fingerprint, envelopes: envelopes, completed: [])
+        let completed = MeetingMinutesJob(fingerprint: fingerprint, envelopes: envelopes, completed: answers)
+        let store = MeetingStore(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        addTeardownBlock { try? FileManager.default.removeItem(at: store.root) }
+        try frozen.save(store: store, id: record.id)
+        return { hours in
+            try MeetingMinutesOverviewExecutor(frozenJob: frozen, completedJob: completed, record: record,
+                store: store, id: record.id, sessionKey: "agent:overview:main",
+                send: { try await gate.send($0) }, read: { try await gate.read($0) },
+                now: { Date().addingTimeInterval(hours * 3600) })
+        }
+    }
+
+    func testRefusedRequestIsSentAgainUnchangedHoweverLongTheOutage() async throws {
+        let gate = Gate(.refuse), open = try passes(gate)
+        let first = try open(0)
+        var states = [try await first.step(), try await first.step(), try await first.step()]
+        // Refused, refused again on this pass's one resend, then parked.
+        XCTAssertEqual(states, [.recovering, .recovering, .unavailable])
+        await gate.set(.admit)
+        states = [try await open(24 * 6).step()]
+        XCTAssertEqual(states, [.pending])
+        let sent = await gate.requests
+        XCTAssertEqual(sent.count, 3)
+        XCTAssertTrue(sent.allSatisfy { $0 == sent[0] }, "the key and message never change")
+        // Once acknowledged, a missing record is not permission to run again.
+        let after = try await open(24 * 6).step()
+        XCTAssertEqual(after, .unavailable)
+        let total = await gate.requests.count
+        XCTAssertEqual(total, 3)
+    }
+
+    func testLostSendIsRepeatedOnlyWhileTheGatewayWouldStillHaveItsRecord() async throws {
+        let recent = Gate(.drop), openRecent = try passes(recent)
+        _ = try await openRecent(0).step()
+        await recent.set(.admit)
+        let resumed = try await openRecent(23).step()
+        XCTAssertEqual(resumed, .pending)
+
+        let old = Gate(.drop), openOld = try passes(old)
+        _ = try await openOld(0).step()
+        await old.set(.admit)
+        let parked = try await openOld(25).step()
+        XCTAssertEqual(parked, .unavailable)
+        let sends = await old.requests.count
+        XCTAssertEqual(sends, 1)
+    }
+
+    func testExpiredRecordIsNeverSentAgain() async throws {
+        let gate = Gate(.refuse), open = try passes(gate)
+        _ = try await open(0).step()
+        await gate.keepRecord()
+        let state = try await open(0).step()
+        XCTAssertEqual(state, .unavailable)
+        let sends = await gate.requests.count
+        XCTAssertEqual(sends, 1)
+    }
+
     func testLostAckThenReadPublishesOnceAndReopenDoesNotSend() async throws {
         let record = MeetingRecord(id: "overview-fixture", source: "manual", startedAt: 0,
                                    endedAt: 20, timeZone: "UTC", title: "Fixture",
