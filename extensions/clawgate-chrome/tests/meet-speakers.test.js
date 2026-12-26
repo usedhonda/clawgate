@@ -8,7 +8,7 @@ const SOURCE = fs.readFileSync(path.resolve(__dirname, '..', 'meet.js'), 'utf8')
 
 // A Meet page reduced to what meet.js reads: the leave-call button and the
 // participant tiles (id, name span, self marker, speaking class).
-function makePage() {
+function makePage(pathname = '/abc-defg-hij') {
   let now = 1_000_000;
   const intervals = [];
   const sent = [];
@@ -35,7 +35,7 @@ function makePage() {
   };
   const context = {
     document,
-    window: { addEventListener() {}, location: { pathname: '/abc-defg-hij' } },
+    window: { addEventListener() {}, location: { pathname } },
     chrome: { runtime: { sendMessage: (m) => sent.push(m) } },
     Date: { now: () => now },
     setInterval: (fn, ms) => intervals.push({ fn, ms }),
@@ -126,4 +126,20 @@ test('the roster is forgotten when the call ends', () => {
   p.heartbeat();
   const meeting = JSON.parse(JSON.stringify(p.sent.filter((m) => m.meeting).pop().meeting));
   assert.deepEqual(meeting.roster, ['佐藤']);
+});
+
+test('the meeting code is read from both address forms and nothing else', () => {
+  const cases = {
+    '/abc-defg-hij': 'abc-defg-hij',
+    '/meet/abc-defg-hij': 'abc-defg-hij',
+    '/meet/abc-defg-hij/': 'abc-defg-hij',
+    '/landing': null,
+    '/lookup/abc-defg-hij': null,
+    '/abc-defg-hijk': null,
+  };
+  for (const [pathname, code] of Object.entries(cases)) {
+    const p = makePage(pathname);
+    p.heartbeat();
+    assert.equal(p.sent.filter((m) => m.meeting).pop().meeting.code, code, pathname);
+  }
 });

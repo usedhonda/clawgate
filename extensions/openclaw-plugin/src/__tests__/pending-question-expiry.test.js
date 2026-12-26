@@ -10,7 +10,7 @@ const hooks = registerHooks({
   load(url, context, nextLoad) {
     const loaded = nextLoad(url, context);
     if (!url.includes("/src/gateway.js?expiry")) return loaded;
-    return { ...loaded, source: `${loaded.source}\nexport { handleTmuxQuestion, handleTmuxCompletion, getInteractionPending };` };
+    return { ...loaded, source: `${loaded.source}\nexport { handleTmuxQuestion, handleTmuxCompletion, getInteractionPending, pendingQuestions };` };
   },
 });
 const gateway = await import("../gateway.js?expiry");
@@ -59,6 +59,7 @@ test("a recent question still marks the next completion as waiting", async () =>
   assert.match(contexts[0].Body, /Deploy now\?/);
   assert.match(contexts[0].Body, / 1\. Yes\n>>> 2\. No/);
   assert.equal(gateway.getInteractionPending("recent").reason, "pending_question");
+  assert.equal(gateway.pendingQuestions.get("recent").questionId, "q1", "the question keeps its id");
 });
 
 test("a leftover question expires after ten quiet minutes", async () => {
@@ -69,6 +70,7 @@ test("a leftover question expires after ten quiet minutes", async () => {
   assert.ok(logs.some((line) => line.endsWith("stale_pending_cleared project=quiet age_ms=600001")));
   mock.timers.tick(1);
   assert.equal(await complete("quiet"), "tmux_completion", "it does not come back");
+  assert.equal(logs.filter((line) => line.includes("stale_pending_cleared project=quiet")).length, 1, "it is reported once");
 });
 
 test("frequent completions do not keep a leftover question alive", async () => {

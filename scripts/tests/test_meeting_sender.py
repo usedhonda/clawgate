@@ -1,5 +1,6 @@
 """What the meeting sender skips, counts, sends and remembers. ssh is a stub."""
 import base64
+import hashlib
 import json
 import os
 import stat
@@ -74,6 +75,28 @@ class MeetingSenderTest(unittest.TestCase):
                                   "unchanged_meetings": 0, "created": 7, "duplicate": 3})
         self.assertEqual(self.send("--apply")["unchanged_meetings"], 1)
         self.assertIsNone(self.sent, "nothing new opens no connection")
+
+    def test_an_unchanged_meeting_does_not_hide_the_changed_one_after_it(self):
+        self.meeting("a-old", transcript=[{"text": "old"}])
+        self.send("--apply")
+        self.meeting("b-new", transcript=[{"text": "new"}])
+        self.assertEqual(self.send("--apply")["unchanged_meetings"], 1)
+        self.assertEqual([e["metadata"]["meeting_id"] for e in self.sent], ["b-new"])
+
+    def test_a_linked_folder_is_not_a_meeting(self):
+        self.meeting("m", transcript=[{"text": "private"}]).rename(self.root / "m")
+        (self.meetings / "m").symlink_to(self.root / "m")
+        self.assertEqual(self.send("--apply")["selected_meetings"], 0)
+
+    def test_the_same_transcript_keeps_its_id(self):
+        folder = self.meeting("m", transcript=[{"text": "はい", "at": 1}])
+        self.send("--apply")
+        # The hub recognizes a resent transcript by this id. Another way of
+        # computing it would import every past meeting a second time.
+        self.assertEqual(self.sent[0]["external_id"], "clawgate:meeting:m:transcript:"
+                         + hashlib.sha256('[{"at": 1, "text": "はい"}]'.encode()).hexdigest())
+        (folder / "transcript.json").write_text(json.dumps([{"at": 1, "text": "はい"}]))
+        self.assertEqual(self.send("--apply")["unchanged_meetings"], 1)
 
     def test_unusable_chunks_are_counted_and_the_next_one_is_sent(self):
         outside = self.root / "outside"
