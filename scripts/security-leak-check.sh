@@ -38,6 +38,8 @@ BLOCKED_PATH_PATTERNS=(
   '\.(pem|p12|key|keychain|keychain-db)$'
 )
 
+# likely_violations also runs these through Perl. Inside [...] write a backslash
+# twice: grep reads the same set, and Perl does not take it for an escape.
 SECRET_PATTERNS=(
   '[a-z]{4}(-[a-z]{4}){3}' # Apple app-specific password format
   'ghp_[A-Za-z0-9]{20,}'
@@ -46,9 +48,9 @@ SECRET_PATTERNS=(
   'sk-(proj-|ant-)?[A-Za-z0-9_-]{32,}'
   'xox[baprs]-[A-Za-z0-9-]{20,}'
   'eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}' # JWT-like token
-  '(remoteaccesstoken|federationtoken|bridgetoken|clawgatetoken)[[:space:]]*[:=][[:space:]]*["'"'"'\''][A-Za-z0-9._-]*[0-9][A-Za-z0-9._-]{15,}["'"'"'\'']'
-  '((messenger|chat|im|line|slack|discord|telegram|signal|whatsapp)[ _-]?(access|channel|notify|api|auth)?[ _-]?token)[[:space:]]*[:=][[:space:]]*["'"'"'\''][A-Za-z0-9._-]*[0-9][A-Za-z0-9._-]{15,}["'"'"'\'']'
-  'authorization[[:space:]]*[:=][[:space:]]*["'"'"'\'']?bearer[[:space:]]+[A-Za-z0-9._-]*[0-9][A-Za-z0-9._-]{11,}'
+  '(remoteaccesstoken|federationtoken|bridgetoken|clawgatetoken)[[:space:]]*[:=][[:space:]]*["'"'"'\\''][A-Za-z0-9._-]*[0-9][A-Za-z0-9._-]{15,}["'"'"'\\'']'
+  '((messenger|chat|im|line|slack|discord|telegram|signal|whatsapp)[ _-]?(access|channel|notify|api|auth)?[ _-]?token)[[:space:]]*[:=][[:space:]]*["'"'"'\\''][A-Za-z0-9._-]*[0-9][A-Za-z0-9._-]{15,}["'"'"'\\'']'
+  'authorization[[:space:]]*[:=][[:space:]]*["'"'"'\\'']?bearer[[:space:]]+[A-Za-z0-9._-]*[0-9][A-Za-z0-9._-]{11,}'
 )
 
 # Match shapes, not the maintainer's actual identity: the guard is public too.
@@ -121,6 +123,29 @@ scan_file_for_violations() {
   fi
 
   return 0
+}
+
+# One digit per file: 0 means no pattern can match, so --all may skip the slow
+# per-file scan, which stays the judge for every 1. Reading whole files lets a
+# pattern span lines, which only adds 1s. Anything unreadable is a 1 as well.
+# A NUL this early makes the per-file scan skip the file as binary (grep -I).
+likely_violations() {
+  printf '%s\0' "$@" | perl -0 -ne '
+    BEGIN {
+      my $secrets = shift @ARGV;
+      my @given = splice @ARGV;
+      @patterns = map { my $p = $given[$_]; $_ < $secrets ? qr/$p/mi : qr/$p/m } 0 .. $#given;
+    }
+    chomp;
+    my $hit = 1;
+    if (open my $file, "<:raw", $_) {
+      local $/;
+      my $text = <$file>;
+      $text = "" if !defined $text || substr($text, 0, 1024) =~ /\0/;
+      $hit = grep({ $text =~ $_ } @patterns) ? 1 : 0;
+    }
+    print $hit;
+  ' "${#SECRET_PATTERNS[@]}" "${SECRET_PATTERNS[@]}" "${PERSONAL_PATTERNS[@]}"
 }
 
 run_self_test_case() {
@@ -232,11 +257,23 @@ if [[ "${#FILES[@]}" -eq 0 ]]; then
 fi
 
 violations=0
+likely=""
+if [[ "$MODE" == "all" ]]; then
+  likely="$(likely_violations "${FILES[@]}" 2>/dev/null || true)"
+  # Without a verdict for every file, scan them all.
+  if [[ "${#likely}" -ne "${#FILES[@]}" ]]; then
+    likely=""
+  fi
+fi
 
-for file in "${FILES[@]}"; do
+for index in "${!FILES[@]}"; do
+  file="${FILES[$index]}"
   content=""
   if [[ "$MODE" == "all" ]]; then
     if [[ ! -f "$file" ]]; then
+      continue
+    fi
+    if [[ "${likely:$index:1}" == "0" ]] && ! contains_blocked_path "$file"; then
       continue
     fi
     # Do not load image/font binaries into shell variables (NUL truncation).
