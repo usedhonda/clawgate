@@ -52,3 +52,17 @@ final class AudioHubOutboxTests: XCTestCase {
         XCTAssertNoThrow(try AudioHubOutbox.OriginalReference(sourceRelativePath: "meetings/mtg-1/audio/file.m4a", sha256: String(repeating: "a", count: 64), byteLength: 1))
     }
 }
+
+extension AudioHubOutboxTests {
+    func testDiscardBehindBlockedHeadPreservesOtherRecordsOnDisk() throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let outbox = try AudioHubOutbox(directory: root, maxMetadataBytes: 32_000)
+        let ids = try ["blocked", "missing", "later"].map { ref in
+            try outbox.enqueue(sourceRecordRef: ref, revision: "1") { _, _ in Data(ref.utf8) }
+        }
+        try outbox.discard(externalID: ids[1], expectedEnvelope: Data("missing".utf8))
+        let reopened = try AudioHubOutbox(directory: root, maxMetadataBytes: 32_000)
+        XCTAssertEqual(try reopened.pending(limit: 3).map(\.sourceRecordRef), ["blocked", "later"])
+    }
+}
