@@ -40,6 +40,10 @@ CASES = [
 ]
 
 
+def known(commit):
+    return subprocess.run(["git", "cat-file", "-e", f"{commit}^{{commit}}"], capture_output=True).returncode == 0
+
+
 def versions(commit, path):
     """The changed parts before and after the fix, without comments."""
     diff = subprocess.run(["git", "show", "--format=", "-U10", commit, "--", path],
@@ -59,6 +63,9 @@ def versions(commit, path):
 
 def questions():
     for commit, path, requirement in CASES:
+        if not known(commit):
+            print(f"{commit}  skipped: not in this history (a squash merge drops branch commits)", file=sys.stderr)
+            continue
         before, after = versions(commit, path)
         for good in "AB":
             a, b = (after, before) if good == "A" else (before, after)
@@ -73,7 +80,7 @@ def main():
     args = parser.parse_args()
     if not args.solver and not args.show:
         parser.error("give --solver or --print")
-    right = {commit: [] for commit, *_ in CASES}
+    right = {commit: [] for commit, *_ in CASES if known(commit)}
     for number, (commit, good, text) in enumerate(questions(), 1):
         if args.show:
             print(f"##### Question {number}\n{text}\n")
@@ -84,7 +91,7 @@ def main():
         print(f"{commit}  right answer {good}  given {answer or 'none'}", flush=True)
     if not args.show:
         passed = sum(all(r) for r in right.values())
-        print(f"answers {sum(map(sum, right.values()))}/{2 * len(CASES)}, cases passed {passed}/{len(CASES)}")
+        print(f"answers {sum(map(sum, right.values()))}/{2 * len(right)}, cases passed {passed}/{len(right)}")
 
 
 if __name__ == "__main__":

@@ -6,11 +6,11 @@
 
 |策|先行 PR で足りなかったこと|今回|状態|
 |---|---|---|---|
-|01 10倍高速化|13 ms の処理1つだけを見て見送り|候補を測り、全体の漏えい検査を CPU 時間で約16倍に短縮|今回完遂|
+|01 10倍高速化|13 ms の処理1つだけを見て見送り|反復処理と常時処理を測り、全体の漏えい検査を CPU 時間で約16倍に短縮|今回完遂|
 |02 手戻りの再発防止|直近4事例だけ。AI 課題を誰も解いていない|150件を分類、実バグを1つ修正、無防備だった2件にテスト、AI 課題8件を採点つきで実行|今回完遂|
 |03 AI 履歴|実データがあるのに「入力0件」|保存先と残存数を実測、検索手順を実データで確認、設定案を作成|今回完遂（設定は未変更）|
-|04 待ち時間|合成データのみ|実際の11作業を集計|一部未完|
-|05 CPU・メモリ|動作中のアプリを見ていない|55分の観測と CPU の内訳|一部未完|
+|04 待ち時間|合成データのみ|実際の11作業を集計|未完（下に理由と残作業）|
+|05 CPU・メモリ|動作中のアプリを見ていない|55分の観測と CPU の内訳|未完（下に理由と残作業）|
 |06 資料の渡し方|各1回、要約と該当節は人が選択、修正費なし|選択も要約も AI に任せ、修正込みで反復|今回完遂（小型モデルに限る）|
 |07 未使用コード|1か所だけ|全体を洗い出し、コンパイラで確認して三分類|今回完遂（削除はしない）|
 |08 Issue・PR|分類と優先順がない|全件照合と優先3件|今回完遂|
@@ -18,6 +18,8 @@
 |10 CI|削減案と月間効果がない|2案を過去の実行に当てはめて試算|今回完遂|
 
 ## 01　10倍高速化
+
+範囲は、手元と CI で繰り返す検査8種と、稼働中のアプリの常時処理。画面の操作など、全機能の棚卸しはしていない。改善後の CPU 時間（秒）：漏えい検査（全体）1.8、差分の漏えい検査 0.1未満、同自己検査 0.2、ShellCheck 3.8、JavaScript 構文 4.2、プラグインのテスト 2.4、Chrome のテスト 0.9、診断のテスト 0.2。改善前の漏えい検査は33.4秒で、他のどれよりも約8倍重かった。
 
 |候補|案|結果|
 |---|---|---|
@@ -30,7 +32,7 @@
 |ペットの窓一覧|番号で照会|0.29 → 0.30 ms。改善なし|
 ||1周期に2回の照会を共有|0.52 → 0.29 ms。全体への効果は小さく、担当外のファイルなので提案のみ|
 
-実時間は高負荷の Mac で 46.9秒 → 6.8〜10.9秒。新旧の判定は、秘密に見える文字列を7種類ずつ植えた193ケースで、出力も終了コードも一致した。読めないファイルや桁数の不一致は従来の全件走査に回るため、速くするために検査を緩めてはいない。CI の Leak guard は11月の改善で既に約8秒なので、主な効果は手元の検査に出る。
+実時間は高負荷の Mac で 46.9秒 → 6.8〜10.9秒（約4〜7倍）。10倍を超えたのは CPU 時間。新旧の判定は、秘密に見える文字列を7種類ずつ植えた193ケースで、出力も終了コードも一致した。読めないファイルや桁数の不一致は従来の全件走査に回るため、速くするために検査を緩めてはいない。CI の Leak guard は約8秒 → この PR の実行で2秒。
 
 ## 02　手戻りの分類と再発防止
 
@@ -53,7 +55,7 @@
 
 AI 再評価は `tools/regression-eval`。過去の修正8件について、修正前後のコードを説明なしで並べ、要件を満たす方を選ばせる。順序を入れ替えて2回とも正解した場合だけ合格で、当て推量なら4件に1件。
 
-この Mac に内蔵された小型モデルに解かせた結果は、合格8件中4件、回答は16問中12問が正解。間違いの4問はすべて「A」と答えたもので、読めずに先頭を選ぶ癖が見える。合格したのは二重送信の3件のうち2件（747898d、6d72b51）、パスの解決（1403b53）、質問の期限切れ（decd17a）。採点に差がつくことは確かめたが、作業に使う Claude や Codex には、他のエージェントを起動しない条件のため解かせていない。`--print` の出力を渡せば同じ採点ができる。
+この Mac に内蔵された小型モデルに解かせた結果は、合格8件中4件、回答は16問中12問が正解。間違いの4問はすべて「A」と答えたもので、読めずに先頭を選ぶ癖が見える。合格したのは二重送信の3件のうち2件（747898d、6d72b51）、パスの解決（1403b53）、質問の期限切れ（decd17a）。採点に差がつくことは確かめた。decd17a はこの PR の枝のコミットなので、まとめてマージした後の履歴では飛ばされ、7件になる。作業に使う Claude や Codex には、他のエージェントを起動しない条件のため解かせていない。`--print` の出力を渡せば同じ採点ができる。
 
 ## 03　AI の作業履歴
 
@@ -122,12 +124,12 @@ python3 tools/ai-history/history.py search 議事録 --project clawgate --until 
 |目次から節を選ばせる|67/90（74%）|4/18|7/18|3002|
 
 - #16 の「要約なら全問正解で281トークン」は、質問に合わせて人が書いた要約の結果だった。モデルが質問を知らずに要約すると全問正解は一度もなく、要約の費用とやり直しで全文と同じ総量になる。
-- 目次方式は総量が32%少なく、最終合格は1組多いだけ。同じ6組の反復なので、合格率に差があるとは言えない。
+- 目次方式は総量が32%少ないが、1問ごとの正答率も全文より低い（74%と83%）。全文の回答は3周とも同じで、実質は6組の比較。合格率に差があるとは言えない。
 - 全文を渡しても合格は3分の1で、小型モデルの限界が大きい。Claude や Codex での比率は**未測定**。
 
 推奨手順：
 
-1. 目次を見せ、必要な節を選ばせてから渡す。
+1. 長い文書で費用を抑えたいときは、目次から必要な節を選ばせて渡す。正確さを優先するなら全文を渡す。
 2. 答えに条件・上限・禁止が関わるときは、元の節を渡す。事前の要約で置き換えない。
 3. 間違いが見つかったら、同じ節のまま直させず全文を渡す。
 4. 短い文書は全文でよい。全文で全問正解した6組は、すべて3.6 KB の文書だった。
@@ -138,14 +140,14 @@ python3 tools/ai-history/history.py search 議事録 --project clawgate --until 
 
 |分類|対象|根拠|
 |---|---|---|
-|削除可能（24件）|`TmuxShell`: `listSessions` `descendantProcessArgs` `resolveTarget`／`AXQuery.elementAtPosition`／`AmbientCaptureManager`: `testPrimeOverlap` `testCurrentChunkURL` `testMarkPrimeResult`／`MeetingGoogleMaterials.FileRecord`／`resolveAudioDeviceUID`／`chromeProcessObjects`／`FederationServer.hasRoute`／`StatsCollector.recentTimeline`／`GhosttyTheme`: `asNSColor` `backgroundLighter`／`MeetingWorkspaceView`: `materialEvidenceIDs` `evidenceIDs`／`PanelTheme`: `modeNSColor` `statusColor` `connectivityColor`／`AmbientLogPetView.speakerColor`／`CharacterManifest.stateNames`／`PetBubbleView.whisperBubble`／`main.swift` の `autonomousStatusSummary`／`minutesRetrySeconds`|呼び出しもテストもない|
+|削除可能（23件）|`TmuxShell`: `listSessions` `descendantProcessArgs` `resolveTarget`／`AmbientCaptureManager`: `testPrimeOverlap` `testCurrentChunkURL` `testMarkPrimeResult`／`MeetingGoogleMaterials.FileRecord`／`resolveAudioDeviceUID`／`chromeProcessObjects`／`FederationServer.hasRoute`／`StatsCollector.recentTimeline`／`GhosttyTheme`: `asNSColor` `backgroundLighter`／`MeetingWorkspaceView`: `materialEvidenceIDs` `evidenceIDs`／`PanelTheme`: `modeNSColor` `statusColor` `connectivityColor`／`AmbientLogPetView.speakerColor`／`CharacterManifest.stateNames`／`PetBubbleView.whisperBubble`／`main.swift` の `autonomousStatusSummary`／`minutesRetrySeconds`|呼び出しもテストもない|
 |削除可能（4件）|`PetModel`: `minutesInputsChanged` `minutesIndexedProgress` `minutesHoldReason` `meetingList`|1b599b8 で `MeetingWorkspaceSnapshot` に同じ処理が移った重複実装|
 |削除可能（1件）|`AmbientCaptureManager.refreshInputDeviceObservation`|録音機器のずれの判定は同じファイルの状態取得に既にある|
 |削除可能（重複3条件）|`AudioHubOutbox.init` の再検査|#16 の指摘を実コードで確認|
 |要確認|`PetModel.shadowMinutesWithJev`|2510811 で呼び出しだけが消え、保存側とテストは残る。機能の配線切れの疑い|
 |要確認|`MeetingRecorder.labelSpeaker`|0615d32 で画面が消えた。保存済みの話者訂正を読む側は動いている|
 |要確認|`ScreenshotWatcher`: `configureDirectoryWatch` `directoryWatchStarted`|67023a4 で許可ダイアログを避けるため意図して停止|
-|要確認|`clickChatRailPoint` `detectFixedSeparatorLineY` `sendButtonU` `conversationNameU` `sendButton`|LINE の重要ファイル。関係のない整理は禁止|
+|要確認|`clickChatRailPoint` `detectFixedSeparatorLineY` `sendButtonU` `conversationNameU` `sendButton` `AXQuery.elementAtPosition`|LINE の重要ファイル。関係のない整理は禁止|
 |要確認|`PetWindow.clampedChatFrame`、`client.js` の `clawgateTmuxContext` `clawgateTmuxConversations`、`hub-provision.js` の `PROVISION_LIMIT_BYTES`、telemetry の `getLatest`|別担当、または公開された口。最後の3種は JavaScript なのでコンパイルでは確認できない|
 |残す|`CCStatusBarClient` 一式|`main.swift` に切り戻し用と明記|
 |残す|`AmbientPreset.duplicateFilter`|録音の記録ファイルに書き出される項目|
@@ -159,14 +161,15 @@ Issue は全1件（#6、対応済みで終了）。未完了の Issue は0件。
 
 |対象|分類|理由|
 |---|---|---|
-|#14 #15 #16|要対応（マージ判断）|CI 成功、互いに競合なし。3件とこの PR を重ねた版で対象テスト成功|
+|#14 #15|要対応（マージ判断）|CI 成功、互いに競合なし。3件を重ねた版に、この PR の Swift テストを足して対象テスト成功|
 |手元の main の2コミット|要対応|4523a15 と 88de4bb が GitHub に未送信|
-|解決済み・重複・前提変更|なし|#15 の時刻テストは #14 と似るが、期待値の書き方が違い害はない|
+|#16|重複・前提変更あり|`tools/theo` の履歴検索と資料比較はこの PR の道具と重複。文書の「履歴入力0件」「要約なら全問正解」は今回の実測で覆った。残す価値があるのは `AudioHubOutboxTests` の追加|
+|解決済み|なし|#15 の時刻テストは #14 と似るが、期待値の書き方が違い害はない|
 
 優先3件：
 
 1. この PR のマージと Gateway への反映。通知が止まる不具合の修正を含む。
-2. #14、#15、#16 の順でマージ。録音の配送を守るテスト。
+2. #14、#15 の順でマージ。#16 は `AudioHubOutboxTests` だけに絞ってからマージ。録音の配送を守るテスト。
 3. 手元の main の2コミットの送信。放置すると、マージ後の main と枝分かれする。
 
 ## 09　変異検査
