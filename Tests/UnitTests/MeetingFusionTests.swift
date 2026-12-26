@@ -151,6 +151,16 @@ final class MeetingFusionTests: XCTestCase {
         XCTAssertTrue(windows.allSatisfy { $0.duration <= 30 && $0.start >= 100 && $0.end <= 200 })
     }
 
+    func testNextOverviewScanFallsAfterSlowPassAndParking() {
+        // A scan starts a pass. The wait begins only when its reads time out.
+        let scan = Date(timeIntervalSince1970: 1_000)
+        let parkedAt = scan.addingTimeInterval(30)
+        let eligible = parkedAt.addingTimeInterval(PetModel.minutesServiceRecoverySeconds)
+        let nextScan = scan.addingTimeInterval(MeetingMinutesResumer.intervalSeconds)
+        XCTAssertGreaterThan(nextScan, eligible)
+        XCTAssertLessThanOrEqual(nextScan.timeIntervalSince(scan), 6 * 60)
+    }
+
     func testParkedOverviewIsWokenAndSendsTheRefusedRequestAgain() throws {
         let store = MeetingStore(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         defer { try? FileManager.default.removeItem(at: store.root) }

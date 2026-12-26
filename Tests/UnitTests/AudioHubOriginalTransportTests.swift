@@ -194,6 +194,13 @@ final class AudioHubOriginalTransportTests: XCTestCase {
         XCTAssertEqual(posted, ["good", "text"])
         XCTAssertEqual(try names(), ["gone", "changed", "back"])
 
+        // The next worker must find the first pass's gaps on disk, even
+        // if the process ended before it could retry the missing files.
+        runtime = try open()
+        try runtime.recover()
+        XCTAssertEqual(try names(), ["gone", "changed", "back"])
+        XCTAssertEqual(posted, ["good", "text"])
+
         // A missing meetings folder proves nothing about a single file.
         let meetings = originals.appendingPathComponent("meetings"), aside = root.appendingPathComponent("aside")
         try files.moveItem(at: meetings, to: aside)

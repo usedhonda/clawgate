@@ -405,6 +405,39 @@ final class AudioHubRuntimeTests: XCTestCase {
         XCTAssertTrue(try reopened.registrationFailures().isEmpty)
     }
 
+    func testGrowingIndexKeepsEachRegistrationSmallAndItsOwnHashAfterRestart() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let audio = fixture.root.appendingPathComponent("meetings/m/audio")
+        try FileManager.default.createDirectory(at: audio, withIntermediateDirectories: true)
+        var rows: [MeetingAudioArchive.Chunk] = []
+        var expected: [String: String] = [:]
+        let writer = try fixture.open()
+        for n in 0..<24 {
+            let id = "chunk-\(n)"
+            try Data(id.utf8).write(to: audio.appendingPathComponent(id))
+            rows.append(.init(id: id, source: "mic", startedAt: Double(n + 1),
+                              endedAt: Double(n + 2), fileName: id))
+            let index = try JSONEncoder().encode(rows)
+            try writer.registerSelectedCommit(meetingID: "m", indexData: index)
+            try index.write(to: audio.appendingPathComponent("index.json"), options: .atomic)
+            expected[id] = Self.hash(index)
+        }
+        let journal = fixture.root.appendingPathComponent("runtime/control/control.json")
+        XCTAssertLessThan(try Data(contentsOf: journal).count, rows.count * 1_200)
+        let reader = try fixture.open()
+        try reader.recover()
+        let pending = try reader.pendingRecords()
+        XCTAssertEqual(pending.count, rows.count)
+        for record in pending {
+            let event = try XCTUnwrap(JSONSerialization.jsonObject(with: record.envelope) as? [String: Any])
+            let metadata = try XCTUnwrap(event["metadata"] as? [String: Any])
+            let id = try XCTUnwrap(metadata["chunk_id"] as? String)
+            XCTAssertEqual(metadata["raw_index_sha256"] as? String, try XCTUnwrap(expected.removeValue(forKey: id)))
+        }
+        XCTAssertTrue(expected.isEmpty)
+    }
+
     private struct Fixture {
         let root: URL
         func open() throws -> AudioHubRuntime {
