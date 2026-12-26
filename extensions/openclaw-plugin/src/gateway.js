@@ -2103,6 +2103,14 @@ function detectInteractionPendingFromCompletion({ payload, text, project }) {
   const pendingIsStale = pending?.setAt && (Date.now() - pending.setAt) > PENDING_STALE_MS;
   const pendingIsCurrentEvidence = pendingHasOptions && !pendingIsStale;
 
+  // Clear stale pending if no current corroborating evidence. This comes before
+  // the strict check, which would return without reporting the expiry.
+  if (pendingIsStale && !hintByReason && !parsedHasOptions) {
+    const ageMs = Date.now() - pending.setAt;
+    pendingQuestions.delete(project);
+    return { _staleCleared: true, project, ageMs };
+  }
+
   if (!ENABLE_INTERACTION_PENDING_STRICT_V2) {
     if (!parsed && !hintByReason && !pending && !hasShortcutFooter) return null;
   } else {
@@ -2110,13 +2118,6 @@ function detectInteractionPendingFromCompletion({ payload, text, project }) {
     // Stale pendingQuestions alone cannot keep the suppress loop alive.
     const hasStructuredEvidence = hintByReason || parsedHasOptions || pendingIsCurrentEvidence;
     if (!hasStructuredEvidence) return null;
-  }
-
-  // Clear stale pending if no current corroborating evidence
-  if (pendingIsStale && !hintByReason && !parsedHasOptions) {
-    const ageMs = Date.now() - pending.setAt;
-    pendingQuestions.delete(project);
-    return { _staleCleared: true, project, ageMs };
   }
 
   let reason = "pending_question";
@@ -2140,6 +2141,9 @@ function detectInteractionPendingFromCompletion({ payload, text, project }) {
       ? normalizedParsed.selectedIndex
       : (normalizedPending?.selectedIndex || 0),
     questionId: normalizedPending?.questionId || `${Date.now()}`,
+    // Only this completion's own evidence renews the question. Renewing it on the
+    // strength of the stored entry would restart its expiry at every completion.
+    seenAt: hintByReason || parsedHasOptions || !pending?.setAt ? Date.now() : pending.setAt,
   };
 }
 
@@ -3780,7 +3784,7 @@ async function handleTmuxCompletion({ event, accountId, apiUrl, cfg, defaultConv
       questionId: interactionPending.questionId || String(Date.now()),
       options: interactionPending.options || [],
       selectedIndex: interactionPending.selectedIndex || 0,
-      setAt: Date.now(),
+      setAt: interactionPending.seenAt,
     });
     setInteractionPending(project, interactionPending.reason, interactionPending);
     traceLog(log, "warn", {
