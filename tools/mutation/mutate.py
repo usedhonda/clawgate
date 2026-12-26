@@ -41,18 +41,18 @@ STATEMENT = re.compile(r"^[ \t]*(?!(?:return|if|else|for|while|guard|let|var|con
                        r"(?:try |await )*[\w.\[\]\"'$?]+(?:\([^\n]*\)| (?:\+|-)?= [^\n]*[\w)\]\"'}]);?$", re.M)
 
 
-def mutants(text, suffix, first, last):
+def mutants(text, suffix, lines):
     code = re.sub(HIDDEN[suffix], lambda m: re.sub(r"[^\n]", "\x00", m[0]), text)
 
     def line(at):
         return text.count("\n", 0, at) + 1
     for m in re.finditer(TOKENS[suffix], code):
-        if first <= line(m.start()) <= last:
+        if line(m.start()) in lines:
             new = str(int(m[0]) + 1) if m[0].isdigit() else SWAPS[m[0]]
             yield line(m.start()), f"{m[0]} -> {new or 'removed'}", m.start(), m.end(), new
     for m in STATEMENT.finditer(text):
         row = code[m.start():m.end()]
-        if first <= line(m.start()) <= last and "\x00" * 3 != row.strip()[:3] and balanced(row):
+        if line(m.start()) in lines and "\x00" * 3 != row.strip()[:3] and balanced(row):
             indent = m[0][:len(m[0]) - len(m[0].lstrip())]
             blank = indent + "pass" if suffix == ".py" else indent
             yield line(m.start()), "statement removed", m.start(), m.end(), blank
@@ -80,7 +80,7 @@ def main():
     parser.add_argument("--file", required=True, help="file to change, relative to --root")
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--copy", action="append", required=True, help="path the command needs, repeatable")
-    parser.add_argument("--lines", default="1-999999", help="for example 40-120")
+    parser.add_argument("--lines", default="1-999999", help="for example 40-120,131")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--timeout", type=float, default=60)
     parser.add_argument("--not-built", help="output that means the change did not compile")
@@ -88,8 +88,11 @@ def main():
     parser.add_argument("command", nargs="+")
     args = parser.parse_args()
     source = (args.root / args.file).read_text()
-    first, last = map(int, args.lines.split("-"))
-    todo = list(mutants(source, Path(args.file).suffix, first, last))
+    lines = set()
+    for part in args.lines.split(","):
+        first, _, last = part.partition("-")
+        lines.update(range(int(first), min(int(last or first), source.count("\n") + 1) + 1))
+    todo = list(mutants(source, Path(args.file).suffix, lines))
     if args.list:
         for line, name, start, *_ in todo:
             print(line, name)
